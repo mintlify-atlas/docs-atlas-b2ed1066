@@ -1,0 +1,152 @@
+---
+title: "Evaluating world model predictions"
+description: "Run standardized evaluation on trained NanoWM checkpoints: compute PSNR, SSIM, LPIPS, and FID on fixed validation subsets using the evaluate_only experiment profile."
+---
+
+The evaluation workflow uses the same conda environment and dependencies as training. The `experiment=evaluate_only` profile sets `tasks=[evaluate]` and `validation_size: null`, which tells the pipeline to skip training and run inference on a fixed validation subset — producing side-by-side comparison videos and a `metrics.json` with PSNR, SSIM, LPIPS, and FID scores.
+
+## Setup
+
+Activate the shared environment if you haven't already:
+
+```bash
+conda env create -f environment.yml && conda activate nanowm
+```
+
+Download the i3d torchscript weights required for FID and FVD computation (one-time):
+
+```bash
+mkdir -p pretrained_models/i3d
+curl -L "https://www.dropbox.com/scl/fi/c5nfs6c422nlpj880jbmh/i3d_torchscript.pt?rlkey=x5xcjsrz0818i4qxyoglp5bb8&dl=1" \
+    -o pretrained_models/i3d/i3d_torchscript.pt
+```
+
+<Note>
+  The i3d model is also read from `${PRETRAINED_MODELS_DIR}/i3d/i3d_torchscript.pt` if you set that environment variable, falling back to the relative path above.
+</Note>
+
+## Evaluate a checkpoint
+
+Run the `evaluate_only` experiment profile with your checkpoint and dataset:
+
+```bash
+python src/main.py experiment=evaluate_only \
+    dataset=dino_wm/pusht model=nanowm_b2 \
+    resume_from_checkpoint=<path/to/ckpt> \
+    "dataset.loader.validation_fixed_subset_size=256" \
+    "dataset.loader.validation_fixed_subset_seed=42"
+```
+
+Each flag controls a specific part of the run:
+
+| Flag | Purpose |
+|:-----|:--------|
+| `experiment=evaluate_only` | Sets `tasks=[evaluate]`; skips training entirely |
+| `dataset=dino_wm/pusht` | Selects the dataset config (swap for your domain) |
+| `model=nanowm_b2` | Selects the NanoWM-B/2 architecture config |
+| `resume_from_checkpoint=<path>` | Path to the `.ckpt` file to evaluate |
+| `dataset.loader.validation_fixed_subset_size=256` | Number of validation clips to sample |
+| `dataset.loader.validation_fixed_subset_seed=42` | RNG seed for reproducible subset selection |
+
+## Output structure
+
+Outputs land under `${RESULTS_DIR}/<run_dir>/`:
+
+```
+<run_dir>/
+├── eval_videos/        # side-by-side MP4s (ground truth vs. prediction)
+├── metrics.json        # PSNR / SSIM / LPIPS / FID (and FVD if enough samples)
+└── .hydra/             # full composed config snapshot
+```
+
+## Standalone metric calculation
+
+If you already have rollout videos on disk, you can compute metrics directly without re-running the model:
+
+```bash
+python src/sample/evaluate_metrics.py \
+    --video_dir /path/to/rollout_results \
+    --history_length 1 \
+    --output_csv metrics.csv
+```
+
+The script expects paired `sample_<id>_gen.mp4` / `sample_<id>_gt.mp4` files in `--video_dir`. It computes MSE, PSNR, SSIM, and LPIPS frame-by-frame and writes a per-frame CSV.
+
+To visualize how metrics evolve across prediction steps and compare runs with different history lengths:
+
+```bash
+python src/sample/plot_metrics.py \
+    --csvs metrics_h1.csv metrics_h2.csv metrics_h3.csv \
+    --output rollout_comparison.png
+```
+
+The plot shows MSE, PSNR, SSIM, and LPIPS as a function of steps after context, with one line per CSV file.
+
+## Sampling modes
+
+The model supports two scheduling modes during inference:
+
+| `model.scheduling_mode` | Behavior | Default DDIM steps |
+|:------------------------|:---------|:-------------------|
+| `sequential` (default) | Frame-by-frame autoregressive denoising. Highest quality. | 250 |
+| `full_sequence` | Denoise all frames jointly over the whole clip. Faster, slightly lower quality. | 50 |
+
+Switch to `full_sequence` for faster iteration:
+
+```bash
+python src/main.py experiment=evaluate_only \
+    dataset=dino_wm/pusht model=nanowm_b2 \
+    resume_from_checkpoint=<path/to/ckpt> \
+    model.scheduling_mode=full_sequence \
+    model.num_sampling_steps=50
+```
+
+<Tip>
+  All published numbers use `sequential` scheduling with 250 DDIM steps. Use `full_sequence` for exploration and faster ablations, not for final reported metrics.
+</Tip>
+
+## Results on shipped checkpoints
+
+All numbers below use the standardized protocol: 256 fixed validation samples (seed 42), 250 DDIM steps, sequential scheduling.
+
+### DINO-WM environments (NanoWM-B/2)
+
+| Dataset | Steps | PSNR ↑ | SSIM ↑ | LPIPS ↓ | FID ↓ |
+|:--------|:------|:-------|:-------|:--------|:------|
+| Point Maze | 30k | 36.74 | 0.984 | 0.019 | 9.66 |
+| Wall | 15k | 34.05 | 0.994 | 0.010 | 2.64 |
+| PushT | 100k | 33.19 | 0.982 | 0.016 | 13.63 |
+| Rope | 15k | 31.63 | 0.953 | 0.056 | 35.20 |
+| Granular | 15k | 26.08 | 0.917 | 0.073 | 40.05 |
+
+### RT-1 (fractal)
+
+| Model | Steps | PSNR ↑ | SSIM ↑ | LPIPS ↓ | FID ↓ |
+|:------|:------|:-------|:-------|:--------|:------|
+| NanoWM-B/2 | 300k | 24.36 | 0.787 | 0.180 | 35.08 |
+
+## Reproducing these numbers
+
+Each row in the tables above corresponds to a single eval command. Replace `<dataset>` with the matching Hydra config key and `<ckpt>` with the downloaded checkpoint path:
+
+```bash
+python src/main.py experiment=evaluate_only \
+    dataset=<dataset> model=nanowm_b2 \
+    resume_from_checkpoint=<ckpt> \
+    "dataset.loader.validation_fixed_subset_size=256" \
+    "dataset.loader.validation_fixed_subset_seed=42"
+```
+
+Dataset config keys: `dino_wm/point_maze`, `dino_wm/wall`, `dino_wm/pusht`, `dino_wm/rope`, `dino_wm/granular`, `rt1/rt1`. Download the corresponding checkpoint from Hugging Face, then substitute its local path for `<ckpt>`.
+
+<CardGroup cols={3}>
+  <Card title="Pretrained checkpoints" icon="download" href="/training/checkpoints">
+    Download best-config checkpoints for all seven domains from Hugging Face.
+  </Card>
+  <Card title="Design choices" icon="flask" href="/training/design-choices">
+    Ablation tables comparing prediction targets, action injection, and model scale.
+  </Card>
+  <Card title="Long-horizon rollout" icon="film" href="/applications/long-rollout">
+    Autoregressive 50+ frame generation with a sliding context window.
+  </Card>
+</CardGroup>

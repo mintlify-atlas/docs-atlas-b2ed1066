@@ -1,81 +1,187 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
-icon: 'rocket'
+title: "Get started with Nano World Model"
+description: "Install Nano World Model, configure datasets, and run your first training job or inference from a pretrained checkpoint in under 15 minutes."
 ---
 
-## Get started in three steps
+By the end of this guide you will have a working conda environment, configured dataset and results paths, downloaded the FID/FVD evaluation model, and either launched a training job from scratch or run inference from a pretrained checkpoint. The entire setup takes under 15 minutes on a machine with internet access and at least one GPU.
 
-Get your documentation site running locally and make your first customization.
+<Tabs>
+  <Tab title="Train from scratch">
+    <Steps>
+      <Step title="Clone the repository and create the conda environment">
+        Clone the repo, then create and activate the `nanowm` conda environment defined in `environment.yml`:
 
-### Step 1: Set up your local environment
+        ```bash
+        git clone https://github.com/simchowitzlabpublic/nano-world-model.git
+        cd nano-world-model
+        conda env create -f environment.yml && conda activate nanowm
+        ```
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+        The environment installs Python ≥ 3.10, PyTorch > 2.0, and all required libraries including `diffusers==0.24.0`, `pytorch-lightning==1.9.5`, `hydra-core`, `wandb`, and dataset utilities (`lerobot`, `decord`, `h5py`).
+      </Step>
 
-### Step 2: Deploy your changes
+      <Step title="Configure data and results paths">
+        Set environment variables pointing to your datasets and the directory where checkpoints and logs will be written:
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+        ```bash
+        export DATASET_DIR=/path/to/dino_wm_data       # DINO-WM envs (point_maze, pusht, ...)
+        export CSGO_DATA_DIR=/path/to/csgo             # CSGO HDF5 files
+        export RT1_DATA_ROOT=/path/to/rt1_fractal      # RT-1 LeRobot mirror (optional)
+        export RESULTS_DIR=/path/to/results            # checkpoints + logs land here
+        ```
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+        Alternatively, copy the gitignored template and fill it in — this persists across shell sessions without requiring environment variables:
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+        ```yaml
+        # src/configs/local/paths.yaml
+        dataset_dir: /path/to/dino_wm_data
+        csgo_data_dir: /path/to/csgo
+        rt1_data_root: /path/to/rt1_fractal
+        results_dir: /path/to/results
+        ```
 
-### Step 3: Go live
+        <Note>
+          For dataset downloads (DINO-WM, RT-1, CSGO), see [Datasets](/datasets/overview).
+        </Note>
+      </Step>
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+      <Step title="Download the i3d torchscript for FID/FVD evaluation">
+        Training evaluates FID and FVD periodically. Download the required i3d torchscript model:
+
+        ```bash
+        mkdir -p pretrained_models/i3d && curl -L \
+            "https://www.dropbox.com/scl/fi/c5nfs6c422nlpj880jbmh/i3d_torchscript.pt?rlkey=x5xcjsrz0818i4qxyoglp5bb8&dl=1" \
+            -o pretrained_models/i3d/i3d_torchscript.pt
+        ```
+      </Step>
+
+      <Step title="Run your first training job">
+        Launch NanoWM-B/2 on DINO-WM PushT with default settings (pred-v, additive injection, cosine + ZTSNR):
+
+        ```bash
+        python src/main.py experiment=dino_wm_pusht dataset=dino_wm/pusht model=nanowm_b2
+        ```
+
+        To train on other domains or at a different scale, swap the experiment, dataset, and model arguments:
+
+        <CodeGroup>
+
+        ```bash dino_wm_pusht (B/2)
+        python src/main.py experiment=dino_wm_pusht dataset=dino_wm/pusht model=nanowm_b2
+        ```
+
+        ```bash csgo (L/2)
+        python src/main.py experiment=csgo dataset=game/csgo model=nanowm_l2_csgo
+        ```
+
+        ```bash rt1 (B/2)
+        python src/main.py experiment=rt1 dataset=rt1/rt1 model=nanowm_b2
+        ```
+
+        </CodeGroup>
+
+        <Tip>
+          Enable Weights & Biases monitoring by passing `wandb.enabled=true` on the command line and setting the `WANDB_ENTITY` and `WANDB_PROJECT` environment variables. You can also monitor with TensorBoard: `tensorboard --logdir ${RESULTS_DIR}/<run_dir>/tb`.
+        </Tip>
+      </Step>
+
+      <Step title="Inspect the output directory">
+        Outputs are written under `${RESULTS_DIR}/<run_dir>/`:
+
+        <Tree>
+          <Tree.Folder name="<run_dir>" defaultOpen>
+            <Tree.Folder name=".hydra" defaultOpen>
+              <Tree.File name="config.yaml" />
+              <Tree.File name="overrides.yaml" />
+            </Tree.Folder>
+            <Tree.Folder name="checkpoints" defaultOpen>
+              <Tree.Folder name="across_timesteps">
+                <Tree.File name="step-010000.ckpt" />
+                <Tree.File name="step-020000.ckpt" />
+              </Tree.Folder>
+              <Tree.Folder name="latest">
+                <Tree.File name="checkpoint.ckpt" />
+              </Tree.Folder>
+            </Tree.Folder>
+            <Tree.Folder name="tb">
+              <Tree.File name="events.out.tfevents.*" />
+            </Tree.Folder>
+          </Tree.Folder>
+        </Tree>
+
+        Checkpoints are saved to `latest/` every 1k steps (overwritten) and to `across_timesteps/` every 10k steps (retained). The `.hydra/` folder contains a full snapshot of the composed Hydra config for reproducibility.
+      </Step>
+    </Steps>
+  </Tab>
+
+  <Tab title="Use pretrained checkpoint">
+    <Steps>
+      <Step title="Clone the repository and create the conda environment">
+        Clone the repo, then create and activate the `nanowm` conda environment:
+
+        ```bash
+        git clone https://github.com/simchowitzlabpublic/nano-world-model.git
+        cd nano-world-model
+        conda env create -f environment.yml && conda activate nanowm
+        ```
+      </Step>
+
+      <Step title="Configure paths">
+        Set the results directory and any dataset paths you need for evaluation:
+
+        ```bash
+        export DATASET_DIR=/path/to/dino_wm_data
+        export RESULTS_DIR=/path/to/results
+        ```
+      </Step>
+
+      <Step title="Download the i3d torchscript for FID/FVD evaluation">
+        ```bash
+        mkdir -p pretrained_models/i3d && curl -L \
+            "https://www.dropbox.com/scl/fi/c5nfs6c422nlpj880jbmh/i3d_torchscript.pt?rlkey=x5xcjsrz0818i4qxyoglp5bb8&dl=1" \
+            -o pretrained_models/i3d/i3d_torchscript.pt
+        ```
+      </Step>
+
+      <Step title="Run inference from a pretrained checkpoint">
+        Download a checkpoint from [Hugging Face](https://huggingface.co/collections/knightnemo/nano-world-model), then run evaluation-only mode using the `evaluate_only` experiment profile:
+
+        ```bash
+        python src/main.py experiment=evaluate_only dataset=dino_wm/pusht model=nanowm_b2 \
+            resume_from_checkpoint=/path/to/nanowm-b2-dino-wm-pusht-100k.ckpt \
+            dataset.loader.validation_fixed_subset_size=256 \
+            dataset.loader.validation_fixed_subset_seed=42
+        ```
+
+        Best-config pretrained checkpoints (pred-v · additive · cosine + ZTSNR · NanoWM-B/2 unless noted):
+
+        | Domain | Checkpoint | Steps |
+        |:-------|:-----------|:------|
+        | DINO-WM Point Maze | nanowm-b2-dino-wm-point-maze-30k | 30k |
+        | DINO-WM Wall | nanowm-b2-dino-wm-wall-15k | 15k |
+        | DINO-WM Rope | nanowm-b2-dino-wm-rope-15k | 15k |
+        | DINO-WM Granular | nanowm-b2-dino-wm-granular-15k | 15k |
+        | DINO-WM PushT | nanowm-b2-dino-wm-pusht-100k | 100k |
+        | RT-1 (fractal) | nanowm-b2-rt1-300k | 300k |
+        | CSGO (NanoWM-L/2) | nanowm-l2-csgo-100k | 100k |
+      </Step>
+    </Steps>
+  </Tab>
+</Tabs>
 
 ## Next steps
 
-Now that you have your docs running, explore these key features:
-
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Training guide" icon="brain" href="/training/overview">
+    Full training workflow, ablation tables for prediction target, action injection, and model scale.
+  </Card>
+  <Card title="Datasets" icon="database" href="/datasets/overview">
+    Download and configure DINO-WM, RT-1 fractal, and CSGO datasets, or register your own.
+  </Card>
+  <Card title="Evaluation" icon="chart-bar" href="/evaluation/overview">
+    Reproduce PSNR, SSIM, LPIPS, and FID/FVD metrics on fixed validation sets.
+  </Card>
+  <Card title="Applications" icon="rocket" href="/applications/long-rollout">
+    Long-horizon rollout, MPC planning, and video-to-3D point cloud reconstruction.
+  </Card>
 </CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>

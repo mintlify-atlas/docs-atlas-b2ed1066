@@ -1,0 +1,93 @@
+---
+title: "Nano World Model: diffusion-based video world models"
+description: "Nano World Model is a minimalist research repo for training action-conditioned video world models with diffusion forcing, planning, and 3D reconstruction."
+---
+
+Nano World Model is a minimalist, batteries-included research repository for training action-conditioned video world models using diffusion forcing. It targets researchers and practitioners who need a clean, reproducible baseline: one entry point (`src/main.py`), Hydra-based configuration, and a unified pipeline that covers training, periodic evaluation, long-horizon rollout, MPC planning, and 3D reconstruction — across robotics simulators, real-robot data, and first-person game footage.
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Clone, install, and run your first training job or pretrained checkpoint in under 15 minutes.
+  </Card>
+  <Card title="Training guide" icon="brain" href="/training/overview">
+    Full training workflow, design-choice ablations, and pretrained checkpoint references.
+  </Card>
+  <Card title="Evaluation" icon="chart-bar" href="/evaluation/overview">
+    Reproduce PSNR, SSIM, LPIPS, and FID numbers on 256 fixed validation samples.
+  </Card>
+  <Card title="Long-horizon rollout" icon="film" href="/applications/long-rollout">
+    Generate 50+ frame autoregressive rollouts from a trained checkpoint.
+  </Card>
+</CardGroup>
+
+<Note>
+  Pretrained checkpoints for all three domains (DINO-WM, RT-1, CSGO) are available on [Hugging Face](https://huggingface.co/collections/knightnemo/nano-world-model). The best-config runs use pred-v, additive injection, cosine + ZTSNR, and NanoWM-B/2 (unless noted).
+</Note>
+
+## What is diffusion forcing?
+
+Diffusion forcing is a generative framework that assigns an independent noise level to each frame in a video sequence rather than applying a single global timestep. During training, the model learns to denoise each frame conditioned on the (partially noisy) frames that precede it. This per-frame noise schedule enables autoregressive generation at inference time: you can start from fully noisy future frames and iteratively denoise them one-by-one (or in small groups), conditioning each step on already-clean earlier frames.
+
+In Nano World Model, diffusion forcing powers the core generation loop. A sliding context window of clean frames is maintained; frames beyond that window are treated as fully noised and denoised autoregressively. This makes long-horizon rollouts stable without the error accumulation typical of deterministic recurrent models, and it makes planning tractable by letting you sample many candidate rollouts at inference time.
+
+## Architecture overview
+
+The backbone is the **NanoWM transformer**, a Vision Transformer variant adapted for video generation. Input video frames are first encoded into compact latent representations by a pre-trained **VAE** (Stable Diffusion-style latent diffusion), reducing each frame from pixel space to a lower-dimensional spatial grid. The transformer then operates on sequences of these latent patches across time.
+
+Three model scales are supported, varying width, depth, and patch size:
+
+| Variant | Params | Patch size | Notes |
+|:--------|:-------|:-----------|:------|
+| NanoWM-S/2 | ~40M | 2 | Fast iteration, lower capacity |
+| NanoWM-B/2 | ~160M | 2 | Default — best quality/cost tradeoff |
+| NanoWM-L/2 | ~460M | 2 | Best quality; use when capacity matters |
+
+**Action injection** conditions the transformer on the robot or agent action at each step. An MLP embeds the raw action vector; the resulting embedding is injected into the transformer using one of five mechanisms (additive, adaLN, adaLN-fuse, FiLM, or cross-attention). The default — additive injection — adds the action embedding directly to the patch token sequence before each attention block, adding zero extra parameters.
+
+## Key design choices
+
+Nano World Model ablates three orthogonal axes on RT-1 fractal (NanoWM-B/2, 50k steps), shipping a Hugging Face checkpoint for each arm:
+
+**1. Prediction target** — the diffusion loss can train the model to predict velocity (`v`), clean image (`x`), or noise (`ε`). `v`-prediction with cosine + ZTSNR scheduling is the default: it wins on FID (42.27 vs 42.99 for `x` and 48.86 for `ε`) while matching `x` on PSNR/SSIM/LPIPS.
+
+**2. Action injection** — five mechanisms compared with all other settings fixed. Additive injection wins on DINO-WM PushT with zero extra parameters; FiLM edges it on RT-1 FID (40.62 vs 42.27) at the cost of ~14M extra parameters. Cross-attention is consistently weakest at this scale.
+
+**3. Model scale** — monotonic gains across all four metrics as scale increases from S/2 → B/2 → L/2. No scaling break is visible at 460M. The B/2 default offers the best quality-to-compute ratio for most research workflows.
+
+## Supported domains
+
+| Domain | Environments / splits | Resolution | Action dim |
+|:-------|:----------------------|:-----------|:-----------|
+| DINO-WM | Point Maze, PushT, Wall, Rope, Granular (5 envs) | 256×256 | 2 |
+| RT-1 fractal | 87k real-robot episodes | 256×256 | 7 (end-effector) |
+| CSGO | 5 500 first-person episodes | 320×512 | 51 |
+
+Quantitative results on the best-config checkpoints (256 fixed samples, seed=42, 250 DDIM steps):
+
+| Dataset | Steps | PSNR ↑ | SSIM ↑ | LPIPS ↓ | FID ↓ |
+|:--------|:------|:-------|:-------|:--------|:------|
+| Point Maze | 30k | 36.74 | 0.984 | 0.019 | 9.66 |
+| Wall | 15k | 34.05 | 0.994 | 0.010 | 2.64 |
+| PushT | 100k | 33.19 | 0.982 | 0.016 | 13.63 |
+| Rope | 15k | 31.63 | 0.953 | 0.056 | 35.20 |
+| Granular | 15k | 26.08 | 0.917 | 0.073 | 40.05 |
+| RT-1 | 300k | 24.36 | 0.787 | 0.180 | 35.08 |
+
+## Applications
+
+Trained NanoWM checkpoints can be used directly for three downstream applications:
+
+<CardGroup cols={2}>
+  <Card title="Long-horizon rollout" icon="film" href="/applications/long-rollout">
+    Autoregressive 50+ frame generation with a sliding context window. Demonstrated on CSGO with NanoWM-L/2 at 100k steps.
+  </Card>
+  <Card title="MPC planning" icon="route" href="/applications/planning">
+    CEM-based model-predictive control: sample candidate action sequences, roll them out in the world model, and select the best.
+  </Card>
+  <Card title="Video to 3D" icon="cube" href="/applications/video-to-3d">
+    Convert rollout videos into colored 3D point clouds using Depth Anything 3 depth estimation.
+  </Card>
+  <Card title="Datasets" icon="database" href="/datasets/overview">
+    Download and configure DINO-WM, RT-1 fractal, and CSGO datasets, or plug in your own via the DataSource API.
+  </Card>
+</CardGroup>

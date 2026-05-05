@@ -1,0 +1,166 @@
+---
+title: "MPC planning with CEM over world models"
+description: "Run CEM-style model-predictive control using a trained NanoWM checkpoint for robot manipulation in DINO-WM environments. Configure horizon, samples, and goal source."
+---
+
+CEM-style model-predictive control uses the diffusion world model as a learned simulator: at each replanning step, N action sequences are sampled from a Gaussian, rolled out through the world model in VAE-latent space, scored by MSE against a goal latent, and the top-K elite sequences are used to refit the sampling distribution. After a fixed number of CEM iterations, the best action sequence is executed in the environment for `replan_every` steps before replanning. This mirrors the [DINO-WM](https://arxiv.org/abs/2411.04983) planning protocol, replacing the deterministic predictor with a diffusion rollout.
+
+## Setup
+
+Planning requires the simulator environments on top of the base training stack:
+
+```bash
+conda env create -f environment.yml && conda activate nanowm   # base stack
+
+# Planning-specific extras (PushT, point_maze, deformable envs)
+pip install gym pymunk pygame shapely scikit-image d4rl
+```
+
+**point_maze** also requires the **MuJoCo 2.10** binary (not the pip package):
+
+<Steps>
+  <Step title="Download MuJoCo 2.10">
+    Download the MuJoCo 2.10 binary from the [GitHub releases page](https://github.com/google-deepmind/mujoco/releases/tag/2.1.0) and extract it to `~/.mujoco/mujoco210`.
+  </Step>
+  <Step title="Add the runtime directory to LD_LIBRARY_PATH">
+    ```bash
+    export LD_LIBRARY_PATH=$HOME/.mujoco/mujoco210/bin:$LD_LIBRARY_PATH
+    ```
+  </Step>
+  <Step title="Verify the installation">
+    ```bash
+    python -c "from gym.envs.mujoco import mujoco_env; from d4rl import offline_env; print('OK')"
+    ```
+  </Step>
+</Steps>
+
+PushT only needs the pip extras above — no MuJoCo required.
+
+## Quick start
+
+<Tabs>
+  <Tab title="point_maze">
+    ```bash
+    python src/main.py experiment=planning model=nanowm_b2 dataset=dino_wm/point_maze \
+        ckpt_path=<path/to/point_maze.ckpt> \
+        planning.env_name=point_maze planning.goal_source=dset planning.goal_H=5 \
+        planning.horizon=5 planning.replan_every=5 planning.max_episode_steps=10 \
+        planning.n_evals=50 model.scheduling_mode=full_sequence
+    ```
+  </Tab>
+  <Tab title="pusht">
+    ```bash
+    python src/main.py experiment=planning model=nanowm_b2 dataset=dino_wm/pusht \
+        ckpt_path=<path/to/pusht.ckpt> \
+        planning.env_name=pusht planning.goal_source=dset planning.goal_H=5 \
+        planning.horizon=5 planning.replan_every=5 planning.max_episode_steps=20 \
+        planning.n_evals=50 model.scheduling_mode=full_sequence
+    ```
+  </Tab>
+</Tabs>
+
+## How it works
+
+At each replanning step the planner runs the following loop:
+
+<Steps>
+  <Step title="Encode current observation">
+    Encode the current observation to latent `z_0` using the VAE encoder.
+  </Step>
+  <Step title="Sample action sequences">
+    Sample N action sequences `a^(i) ~ N(μ, σ²·I)` of shape `[N, horizon, action_dim]`.
+  </Step>
+  <Step title="Roll out through the world model">
+    For each sampled sequence, roll through the WM: `z_{t+1} = WM(z_t, a^(i)_t)` for `t = 0 … horizon-1`.
+  </Step>
+  <Step title="Score against the goal latent">
+    Score each rollout by MSE against the goal latent `z_goal` (last predicted frame by default).
+  </Step>
+  <Step title="Select elites and refit">
+    Pick the top-K elite sequences and refit `(μ, σ)` to their action distributions.
+  </Step>
+  <Step title="Repeat for opt_steps iterations">
+    Repeat steps 2–5 for `opt_steps` CEM iterations. The final `μ` is the planned action sequence.
+  </Step>
+  <Step title="Execute and replan">
+    Execute the first `replan_every` actions in the environment, then return to step 1.
+  </Step>
+</Steps>
+
+The planner is configured by `src/configs/planning/base.yaml`.
+
+## Configuration reference
+
+| Group | Key | Default | Notes |
+|:------|:----|:--------|:------|
+| MPC | `horizon` | `5` | Planning lookahead in WM steps |
+| | `replan_every` | `5` | Steps to execute before replanning (DINO-WM uses open-loop chunks: `replan_every == horizon`) |
+| | `max_episode_steps` | `50` | Cap on env steps per episode |
+| CEM | `cem.num_samples` | `100` | Action sequences sampled per iteration (DINO-WM: 300) |
+| | `cem.topk` | `10` | Elites kept (DINO-WM: 30) |
+| | `cem.opt_steps` | `30` | CEM iterations per replan |
+| | `cem.var_scale` | `1.0` | Initial std of the action distribution |
+| Goal | `goal_source` | `random_state` | `random_state` or `dset` — see [Goal sources](#goal-sources) below |
+| | `goal_H` | `5` | Steps between init and goal when `goal_source=dset` |
+| WM rollout | `num_sampling_steps` | `20` | DDIM steps for the in-the-loop rollout (smaller = faster, lower quality) |
+| | `eta` | `0.0` | DDIM eta (`0` = deterministic) |
+| Objective | `objective.mode` | `last` | `last` (MSE on last predicted frame only) or `all` (mean across the horizon) |
+| | `objective.alpha` | `1.0` | Power applied to MSE: `loss = MSE^alpha` |
+| | `objective.base` | `2.0` | Base for elite weighting: `exp(-base * loss)` |
+| Eval | `n_evals` | `50` | Number of episodes |
+| | `n_plot_samples` | `5` | Episodes to render to MP4 |
+
+## Goal sources
+
+`goal_source` controls how the planner obtains the target state:
+
+- **`random_state`** — calls `env.sample_random_init_goal_states()`. This is the DINO-WM protocol for `point_maze` and `wall`. Goals are not always reachable in `goal_H` steps, so the success rate reflects both planning quality and goal feasibility.
+- **`dset`** — replays ground-truth actions for `goal_H` steps from a val trajectory to construct a goal that is guaranteed to be reachable. This is the correct choice for `pusht`, `rope`, and `granular`, where random goals are typically unreachable within the planning horizon.
+
+## Outputs
+
+Results are written under `${RESULTS_DIR}/<run_dir>/planning_results/`:
+
+```
+planning_results/
+├── episode_000.mp4         # rollout for episode 0 (up to n_plot_samples)
+├── episode_001.mp4
+├── ...
+└── planning_results.json   # success_rate, state_dist_mean, per-episode metrics
+```
+
+`planning_results.json` schema:
+
+```json
+{
+  "success_rate": 0.42,
+  "state_dist_mean": 0.087,
+  "per_episode": [
+    {"success": true, "state_dist": 0.012, "n_steps": 7},
+    ...
+  ]
+}
+```
+
+## Scheduling mode for planning
+
+<Warning>
+  Use `model.scheduling_mode=full_sequence` for planning. Sequential mode denoises the world model rollout frame-by-frame, which is far too slow for CEM — each of the 100 samples × 30 CEM iterations per replan would require a separate sequential pass.
+</Warning>
+
+`full_sequence` denoises all `horizon` frames jointly with `model.num_sampling_steps` DDIM steps, making it fast enough to run the full CEM loop at planning time. Override it on the command line:
+
+```bash
+model.scheduling_mode=full_sequence
+```
+
+## See also
+
+<CardGroup cols={2}>
+  <Card title="Checkpoints" icon="download" href="/training/checkpoints">
+    Download pretrained WM checkpoints for point_maze, pusht, and other environments.
+  </Card>
+  <Card title="Config system" icon="sliders" href="/reference/config-system">
+    Details on the `experiment=planning` profile and Hydra config overrides.
+  </Card>
+</CardGroup>

@@ -1,133 +1,88 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
-icon: 'star'
+title: "Nano World Model: Minimalist Video World Models"
+description: "Train and evaluate diffusion-based video world models. From clone to first rollout in minutes, with pretrained checkpoints across robotics and gaming domains."
 ---
 
-## Setting up
+Nano World Model is a minimalist, batteries-included research repository for training action-conditioned video world models using diffusion forcing. It provides a unified pipeline covering training, evaluation, long-horizon rollout, MPC planning, and 3D reconstruction — all driven by a single entry point with Hydra configuration.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Clone the repo, set up the environment, and run your first model in minutes.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Training guide" icon="brain" href="/training/overview">
+    Train NanoWM on DINO-WM, RT-1, or CSGO with configurable model scales and diffusion settings.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Pretrained checkpoints" icon="download" href="/training/checkpoints">
+    Download best-config checkpoints across seven domains from Hugging Face.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="Evaluation" icon="chart-bar" href="/evaluation/overview">
+    Reproduce published PSNR, SSIM, LPIPS, and FID numbers on fixed validation sets.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Key features
 
-Everything you need to create world-class documentation.
+<CardGroup cols={2}>
+  <Card title="Three model scales" icon="layer-group" href="/training/design-choices">
+    NanoWM-S/2 (~40M), NanoWM-B/2 (~160M), and NanoWM-L/2 (~460M) — pick by quality or iteration speed.
+  </Card>
+  <Card title="Design-choice ablations" icon="flask" href="/training/design-choices">
+    Head-to-head comparisons of prediction targets (v, x, ε), action injection strategies, and model scale.
+  </Card>
+  <Card title="Long-horizon rollout" icon="film" href="/applications/long-rollout">
+    Autoregressive 50+ frame generation via diffusion forcing with a sliding context window.
+  </Card>
+  <Card title="MPC planning" icon="route" href="/applications/planning">
+    CEM-based model-predictive control over world model rollouts for robot manipulation.
+  </Card>
+  <Card title="Video to 3D" icon="cube" href="/applications/video-to-3d">
+    Convert rollout videos into colored 3D point clouds using Depth Anything 3.
+  </Card>
+  <Card title="Dataset API" icon="database" href="/reference/dataset-api">
+    Unified DataSource interface — plug in DINO-WM, RT-1, CSGO, or your own dataset.
+  </Card>
+</CardGroup>
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+## Getting started
 
-## Make your content agent ready
+<Steps>
+  <Step title="Install the environment">
+    Clone the repository and create the conda environment:
 
-Make your docs work for humans and AI agents alike.
+    ```bash
+    git clone https://github.com/simchowitzlabpublic/nano-world-model.git
+    cd nano-world-model
+    conda env create -f environment.yml && conda activate nanowm
+    ```
+  </Step>
+  <Step title="Configure data paths">
+    Set environment variables pointing to your datasets and results directory:
 
-<Columns cols={2}>
-  <Card
-    title="Prompt component"
-    icon="robot"
-    href="/agent-ready/prompt"
-  >
-    Embed shareable AI prompts readers can copy or open in Cursor.
-  </Card>
-  <Card
-    title="Visibility"
-    icon="eye"
-    href="/agent-ready/visibility"
-  >
-    Show different content to humans and agents reading your docs.
-  </Card>
-  <Card
-    title="Contextual menu"
-    icon="bolt"
-    href="/agent-ready/contextual"
-  >
-    Give readers one-click access to Claude, ChatGPT, Cursor, and more.
-  </Card>
-  <Card
-    title="AI coding tools"
-    icon="wand-magic-sparkles"
-    href="/ai-tools/claude-code"
-  >
-    Set up Claude Code, Cursor, or Windsurf with Mintlify's skill.
-  </Card>
-</Columns>
+    ```bash
+    export DATASET_DIR=/path/to/dino_wm_data
+    export RESULTS_DIR=/path/to/results
+    ```
+  </Step>
+  <Step title="Train your first model">
+    Run NanoWM-B/2 on DINO-WM PushT with default settings:
 
-## Need inspiration?
+    ```bash
+    python src/main.py experiment=dino_wm_pusht dataset=dino_wm/pusht model=nanowm_b2
+    ```
+  </Step>
+  <Step title="Explore applications">
+    Use a trained checkpoint for long-horizon rollout, MPC planning, or 3D reconstruction. See the [Applications](/applications/long-rollout) section.
+  </Step>
+</Steps>
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+## Supported domains
+
+| Domain | Episodes | Resolution | Action dim | Notes |
+|:-------|:---------|:-----------|:-----------|:------|
+| DINO-WM (5 envs) | ~500–1000 | 256² | 2 | Point maze, PushT, Wall, Rope, Granular |
+| RT-1 fractal | 87k | 256² | 7 | Real-robot end-effector control |
+| CSGO | 5500 | 320×512 | 51 | First-person video game |
+
+<Note>
+  Pretrained checkpoints are available on [Hugging Face](https://huggingface.co/collections/knightnemo/nano-world-model) for all three domains.
+</Note>

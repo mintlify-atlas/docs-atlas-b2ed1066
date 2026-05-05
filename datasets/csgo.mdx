@@ -1,0 +1,108 @@
+---
+title: "CSGO gameplay dataset"
+description: "Download and configure the CSGO Counter-Strike deathmatch dataset: 5500 episodes of 1000 frames at 3 FPS, with a 51-D keyboard-and-mouse action space."
+---
+
+The CSGO dataset is Counter-Strike: Global Offensive deathmatch gameplay sourced from [teapearce/counter-strike\_deathmatch](https://huggingface.co/datasets/teapearce/counter-strike_deathmatch) on Hugging Face. It contains 5 500 episodes (5 000 train / 500 val), each 1 000 frames long at 3 FPS, totaling roughly 675 GB on disk. The action space is 51-dimensional, encoding keyboard keys, mouse clicks, and binned mouse movement. There is no state input — the model operates on pixels only.
+
+## Download
+
+```bash
+huggingface-cli login   # skip if already authenticated
+
+huggingface-cli download teapearce/counter-strike_deathmatch \
+    --repo-type dataset \
+    --local-dir $CSGO_DATA_DIR
+```
+
+Only the standard deathmatch files (`hdf5_dm_july2021_*.hdf5`) are used. The 75 expert files (aim training, inferno/mirage/nuke expert) are excluded to match the [Vid2World](https://github.com/thuml/Vid2World) evaluation protocol.
+
+## Train / val split
+
+The split is fixed and version-controlled so that results are reproducible and comparable across runs:
+
+| File | Contents |
+|---|---|
+| `src/wm_datasets/data_source/game/csgo_splits/train_split.txt` | 5 000 episode filenames |
+| `src/wm_datasets/data_source/game/csgo_splits/test_split.txt` | 500 episode filenames |
+| `src/wm_datasets/data_source/game/csgo_splits/csgo_validation_start_indices.npy` | 500 fixed start frames (one per val episode) |
+
+Fixed validation start indices ensure that every evaluation run sees exactly the same 500 clips, making metrics directly comparable between checkpoints and ablations.
+
+## Data format
+
+Each `.hdf5` file stores one episode as interleaved frame and action arrays:
+
+```
+frame_0_x:   [150, 280, 3]  uint8    # raw frame at timestep 0
+frame_0_y:   [51]           float32  # action vector at timestep 0
+frame_1_x:   [150, 280, 3]  uint8
+frame_1_y:   [51]           float32
+...
+frame_999_x: [150, 280, 3]  uint8
+frame_999_y: [51]           float32
+```
+
+Frames are stored at native 150×280 resolution and resized to **320×512** during loading using `resize_mode: stretch`. After loading they are normalized from `[0, 255] uint8` to `[-1, 1] float32`.
+
+<Note>
+The native aspect ratio is 1.87:1 (150×280). When decoding long rollouts back to native resolution — for example, for 3D reconstruction — restore the original aspect ratio with `--native_res 150 280`. See [long-horizon rollout](/applications/long-rollout) for details.
+</Note>
+
+## Action space
+
+The 51-dimensional action vector encodes three input modalities:
+
+| Dims | Count | Description |
+|---|---|---|
+| 0–10 | 11 | Keyboard keys (W, A, S, D, Space, Ctrl, Shift, …) — binary |
+| 11–12 | 2 | Mouse clicks (LMB, RMB) — binary |
+| 13–35 | 23 | Mouse X movement — one-hot bins |
+| 36–50 | 15 | Mouse Y movement — one-hot bins |
+
+Actions are already in `[0, 1]` range, so `normalize_action: False` in the config.
+
+## Config
+
+Config file: `src/configs/dataset/game/csgo.yaml`
+
+```yaml
+name: "csgo"
+frame_interval: 1
+loader:
+  data_path: "${csgo_data_dir}"
+  normalize_action: false
+  resize_mode: "stretch"
+  train_file_list: "src/wm_datasets/data_source/game/csgo_splits/train_split.txt"
+  val_file_list:   "src/wm_datasets/data_source/game/csgo_splits/test_split.txt"
+  val_start_indices: "src/wm_datasets/data_source/game/csgo_splits/csgo_validation_start_indices.npy"
+  train_slice_mode: "random"
+  val_slice_mode: "exhaustive"
+spec:
+  action_dim: 51
+```
+
+## Train command
+
+```bash
+python src/main.py experiment=csgo dataset=game/csgo model=nanowm_l2_csgo
+```
+
+The shipped pretrained checkpoints are NanoWM-L/2 trained for 50k or 100k steps. See [pretrained checkpoints](/training/checkpoints) for Hugging Face links.
+
+## Sampling strategy
+
+5 000 episodes × 1 000 frames produces roughly 5 million possible training slices. Exhaustive enumeration is impractical at this scale, so training uses random sampling:
+
+- **Training** (`train_slice_mode: random`): each iteration samples a random `[start, start+T]` window from a random episode.
+- **Validation** (`val_slice_mode: exhaustive`): evaluation always uses the 500 fixed `val_start_indices`, so metrics are deterministic.
+
+## Memory
+
+| Resource | Size |
+|---|---|
+| On-disk total | ~675 GB |
+| Actions per episode (cached in RAM) | ~10 MB |
+| Frames per episode (never cached) | ~123 MB |
+
+Frames are decoded from HDF5 on demand for each batch and immediately released. RAM usage is bounded by per-batch decode size, not total dataset size.

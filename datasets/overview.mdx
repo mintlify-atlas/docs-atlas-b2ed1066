@@ -1,0 +1,75 @@
+---
+title: "Datasets overview"
+description: "Three dataset families ship out of the box: DINO-WM simulated environments, RT-1 real-robot manipulation, and CSGO gameplay. Configure paths and download data."
+---
+
+Nano World Model loads all training data through a unified `WorldModelDataset` interface built on top of a pluggable `DataSource` abstraction. A `DataSource` handles reading raw trajectories from disk or HuggingFace; `WorldModelDataset` wraps it to slice trajectories into fixed-length clips, normalize actions, and return consistent `{video, action}` batches. Three dataset families ship out of the box: **DINO-WM** (five simulated 2D environments), **RT-1 fractal** (87 k real-robot episodes from LeRobot), and **CSGO** (5 500 Counter-Strike deathmatch episodes).
+
+## Dataset overview
+
+| Dataset | Episodes | Frames/ep | Resolution | Action dim | Train sampling | Notes |
+|---|---|---|---|---|---|---|
+| DINO-WM Point Maze | ~500 | ~100–200 | 256² | 2 | exhaustive | `frame_interval=5` |
+| DINO-WM PushT | ~1 000 | ~100–200 | 256² | 2 | exhaustive | relative actions, `action_scale=100` |
+| DINO-WM Wall | ~500 | ~100–200 | 256² | 2 | exhaustive | |
+| DINO-WM Rope | ~500 | ~100–200 | 256² | 2 | exhaustive | deformable |
+| DINO-WM Granular | ~500 | ~100–200 | 256² | 2 | exhaustive | deformable |
+| RT-1 (fractal) | 87 k | ~40–60 | 256² | 7 | random | LeRobot v2.0, `frame_interval=1` |
+| CSGO | 5 500 | 1 000 | 320×512 | 51 | random | fixed val start indices, `frame_interval=1` |
+
+## Configure paths
+
+The codebase resolves dataset paths from environment variables, with `./data` as a fallback. There are two equivalent ways to configure paths.
+
+<Tabs>
+  <Tab title="Environment variables">
+    ```bash
+    export DATASET_DIR=/path/to/dino_wm_data   # DINO-WM root
+    export CSGO_DATA_DIR=/path/to/csgo         # CSGO root (HDF5 files)
+    export RT1_DATA_ROOT=/path/to/rt1_fractal  # RT-1 (LeRobot mirror)
+    export RESULTS_DIR=/path/to/results
+    ```
+  </Tab>
+  <Tab title="local/paths.yaml">
+    Copy the template and edit the values. The file is gitignored.
+
+    ```bash
+    cp src/configs/local/paths.yaml.example src/configs/local/paths.yaml
+    ```
+
+    ```yaml
+    dataset_dir:   /path/to/dino_wm_data
+    csgo_data_dir: /path/to/csgo
+    results_dir:   /path/to/results
+    ```
+
+    You can also override any path directly on the command line:
+
+    ```bash
+    python src/main.py experiment=csgo dataset=game/csgo dataset_dir=/my/data
+    ```
+  </Tab>
+</Tabs>
+
+## Dataset guides
+
+<CardGroup cols={2}>
+  <Card title="DINO-WM environments" icon="flask" href="/datasets/dino-wm">
+    Five simulated 2D environments: Point Maze, PushT, Wall, Rope, and Granular. Pure-vision observations with 2D action spaces.
+  </Card>
+  <Card title="RT-1 fractal" icon="robot" href="/datasets/rt1">
+    87k real-robot manipulation episodes from the RT-1 fractal dataset in LeRobot v2.0 format, with a 7-DOF end-effector action space.
+  </Card>
+  <Card title="CSGO gameplay" icon="gamepad" href="/datasets/csgo">
+    5500 Counter-Strike deathmatch episodes, each 1000 frames at 3 FPS, with a 51-D keyboard-and-mouse action space.
+  </Card>
+  <Card title="Custom datasets" icon="plus" href="/datasets/custom">
+    Implement the `DataSource` interface, register in the factory, and write a Hydra config to train on your own data.
+  </Card>
+</CardGroup>
+
+## Memory efficiency
+
+<Note>
+States and actions for all trajectories are kept in RAM. Video frames are loaded from disk on demand — they are never cached. This means RAM usage is bounded by the number of trajectories × average action vector size, not by total dataset size. For CSGO (~675 GB on disk), total RAM overhead from actions is roughly 10 MB per episode.
+</Note>

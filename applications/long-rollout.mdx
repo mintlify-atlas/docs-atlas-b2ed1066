@@ -1,0 +1,88 @@
+---
+title: "Long-horizon autoregressive rollout"
+description: "Generate 50+ frame video predictions from a trained NanoWM checkpoint using diffusion forcing with a sliding context window. Reproduce the CSGO 50-frame demo."
+---
+
+Long-horizon rollout generates video predictions far beyond the model's training window by running the world model autoregressively: each new frame is denoised conditioned on the previous four frames (the context window), then that frame is appended to the context and the window slides forward. Diffusion forcing applies per-frame noise scheduling during denoising, which keeps the sliding context well-conditioned across hundreds of steps.
+
+## Setup
+
+No extras beyond the training stack:
+
+```bash
+conda env create -f environment.yml && conda activate nanowm
+```
+
+## Quick start
+
+The following command reproduces the CSGO 100k 50-frame demo — 32 rollouts sampled from held-out episodes, decoded back to native 280×150 aspect ratio:
+
+```bash
+python src/sample/rollout.py \
+    --config <path/to/training_run/config.yaml> \
+    --ckpt <path/to/csgo_100k.ckpt> \
+    --save_path results/long_rollout/csgo_100k \
+    --num_samples 32 --batch_size 4 \
+    --rollout_length 50 --history_length 4 \
+    --num_sampling_steps 50 --scheduling_mode sequential \
+    --history_stabilization_level 0.02 --fps 8
+```
+
+<Note>
+  The `--config` path points to the `.hydra/config.yaml` snapshot from the training run — not `src/configs/config.yaml`. The script needs the matching dataset and model config to decode actions and frames consistently with the checkpoint.
+</Note>
+
+## CLI reference
+
+| Flag | Default | Notes |
+|:-----|:--------|:------|
+| `--rollout_length` | `50` | Frames to predict (must be ≥ `history_length`) |
+| `--history_length` | `4` | Context frames at start; window slides forward as rollout extends |
+| `--num_sampling_steps` | `50` | DDIM steps per frame (`sequential`) or per chunk (`full_sequence`) |
+| `--scheduling_mode` | `sequential` | `sequential` (frame-by-frame) or `full_sequence` (joint denoising) |
+| `--history_stabilization_level` | `0.02` | Noise level injected into history latents (helps avoid teacher-forcing brittleness) |
+| `--num_samples` | `32` | Number of starting points sampled from the val set |
+| `--batch_size` | `4` | Rollouts processed in parallel |
+| `--fps` | `8` | Output video frame rate |
+
+## Output structure
+
+```
+results/long_rollout/<run>/
+├── sample_0000_gen.mp4       # generated rollout
+├── sample_0000_gt.mp4        # ground-truth comparison (if val frames available)
+├── sample_0000_compare.mp4   # side-by-side
+├── ...
+└── metrics.json              # per-sample PSNR/SSIM/LPIPS vs GT (when GT available)
+```
+
+## Tips
+
+<AccordionGroup>
+  <Accordion title="Context length">
+    `history_length=4` is the sweet spot for CSGO (3 FPS, ~1.3 s of context). For higher-FPS datasets, increase `--history_length` to capture a comparable span of real time.
+  </Accordion>
+  <Accordion title="Noise level on history">
+    Bumping `--history_stabilization_level` from `0.02` to `0.05` helps when the model drifts on long rollouts. Values above `0.1` start to wash out fine detail.
+  </Accordion>
+  <Accordion title="DDIM step budget">
+    `--num_sampling_steps 50` is the quality/speed knee. Drop to `25` for quick previews; raise to `250` for top quality.
+  </Accordion>
+  <Accordion title="Native aspect ratio">
+    CSGO's native frame is 150×280 (1.87:1) but trains at a stretched 320×512 (~1.6:1). The rollout script decodes back to native automatically when it detects a CSGO config. For other stretched datasets, pass `--target_height` and `--target_width` explicitly.
+  </Accordion>
+</AccordionGroup>
+
+## What to do next
+
+<CardGroup cols={3}>
+  <Card title="Video to 3D" icon="cube" href="/applications/video-to-3d">
+    Convert rollout MP4s into colored 3D point clouds with Depth Anything 3.
+  </Card>
+  <Card title="Evaluation" icon="chart-bar" href="/evaluation/overview">
+    Run standardized eval with 256 fixed val samples and 250 DDIM steps.
+  </Card>
+  <Card title="Checkpoints" icon="download" href="/training/checkpoints">
+    Download the CSGO 50k and 100k pretrained checkpoints.
+  </Card>
+</CardGroup>

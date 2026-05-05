@@ -1,0 +1,98 @@
+---
+title: "Evaluation metrics: PSNR, SSIM, LPIPS, FID"
+description: "Definitions and interpretation of the four primary evaluation metrics used in Nano World Model: PSNR, SSIM, LPIPS, and FID, with computation details."
+---
+
+Nano World Model reports four primary metrics — PSNR, SSIM, LPIPS, and FID — for every published checkpoint. All four are computed per-clip and then averaged over 256 fixed validation samples (seed 42), using 250 DDIM steps and sequential scheduling. This protocol is applied consistently across all domains so that numbers are directly comparable across checkpoints and ablation arms.
+
+## PSNR (Peak Signal-to-Noise Ratio) ↑
+
+PSNR measures the ratio of the maximum possible pixel value to the mean squared error between the predicted and ground-truth frames. Higher is better.
+
+**Formula:**
+
+```
+PSNR = 20 × log₁₀(MAX / sqrt(MSE))
+```
+
+where `MAX` is the maximum pixel intensity (1.0 for normalized images) and `MSE` is the mean squared error over all pixels.
+
+**Interpretation:** Values above 30 dB generally indicate high perceptual quality. The Wall environment achieves 34+ dB, reflecting its low visual complexity and highly structured motion. Environments with deformable or chaotic dynamics (Rope, Granular) score lower due to increased prediction uncertainty.
+
+<Note>
+  PSNR is pixel-level and does not capture perceptual quality well on its own. Use it alongside SSIM and LPIPS for a complete picture.
+</Note>
+
+## SSIM (Structural Similarity Index) ↑
+
+SSIM measures perceived structural similarity between frames by comparing local luminance, contrast, and structure patterns. It returns a value in [0, 1], where 1 means the images are identical. Higher is better.
+
+**Interpretation:** Scores above 0.95 are considered excellent. The Wall environment achieves 0.994, indicating near-perfect structural reconstruction. Point Maze (0.984) and PushT (0.982) are similarly strong. Rope (0.953) and Granular (0.917) reflect the challenge of predicting free-form deformable dynamics.
+
+## LPIPS (Learned Perceptual Image Patch Similarity) ↓
+
+LPIPS measures perceptual distance between two images using deep features extracted from a pretrained AlexNet. Lower values indicate greater perceptual similarity. Unlike MSE or PSNR, LPIPS correlates more closely with human judgments of image quality.
+
+**Implementation:** The `Evaluator` class in `src/utils/metrics.py` computes LPIPS with AlexNet features on normalized `[-1, 1]` frames. No additional model download is required beyond the standard pip install of `lpips`.
+
+**Interpretation:** Wall (0.010) and Point Maze (0.019) are perceptually near-identical to ground truth. Granular (0.073) and Rope (0.056) show more perceptible differences, consistent with the high entropy of their dynamics.
+
+## FID (Fréchet Inception Distance) ↓
+
+FID measures the distributional distance between generated and real video clips in the feature space of a pretrained i3d network. Lower values indicate that the model's output distribution is closer to the real data distribution. FID is sensitive to both image quality and temporal coherence.
+
+**Implementation:** FID is computed via the i3d torchscript model. Download it once before running any evaluation:
+
+```bash
+mkdir -p pretrained_models/i3d
+curl -L "https://www.dropbox.com/scl/fi/c5nfs6c422nlpj880jbmh/i3d_torchscript.pt?rlkey=x5xcjsrz0818i4qxyoglp5bb8&dl=1" \
+    -o pretrained_models/i3d/i3d_torchscript.pt
+```
+
+The model is loaded from `${PRETRAINED_MODELS_DIR}/i3d/i3d_torchscript.pt`, falling back to the relative path above.
+
+**FVD:** For longer-horizon rollout videos with a sufficient number of samples, FVD (Fréchet Video Distance) is also computed using the same i3d backbone. FVD captures temporal dynamics more directly than per-frame FID.
+
+**Interpretation:** Wall achieves FID of 2.64, indicating the generated distribution is almost indistinguishable from real clips. Point Maze (9.66) and PushT (13.63) are also strong. Granular (40.05) and RT-1 (35.08) reflect greater scene complexity and diversity.
+
+## Standard evaluation protocol
+
+All published numbers follow a fixed protocol to ensure reproducibility and cross-checkpoint comparability:
+
+| Parameter | Value |
+|:----------|:------|
+| Validation samples | 256 |
+| Subset seed | 42 |
+| DDIM steps | 250 |
+| Scheduling mode | `sequential` |
+
+The fixed subset is deterministically sampled from the validation split using the seed, so running the same command twice always evaluates the same 256 clips. The `sequential` scheduling mode performs frame-by-frame autoregressive denoising, which produces higher quality predictions than `full_sequence` joint denoising and should always be used for final reported numbers.
+
+## Ablation comparison: prediction target
+
+The table below shows how the choice of prediction target (v, x, or ε) affects all four metrics on RT-1 (NanoWM-B/2, 50k steps, 256 fixed val samples, seed 42):
+
+| Target | PSNR ↑ | SSIM ↑ | LPIPS ↓ | FID ↓ | Schedule |
+|:-------|:-------|:-------|:--------|:------|:---------|
+| **v** | 23.07 | 0.760 | 0.207 | **42.27** | cosine + ZTSNR |
+| x | **23.37** | **0.783** | **0.184** | 42.99 | cosine + ZTSNR |
+| ε | 21.89 | 0.739 | 0.225 | 48.86 | linear |
+
+`v` prediction wins on FID by a small margin and matches `x` on the rest; both beat `ε` meaningfully across all four metrics. The default is `pred_name=v` with `noise_schedule=squaredcos_cap_v2` and `zero_terminal_snr=true`. See [design choices](/training/design-choices) for the full ablation including action injection and model scale.
+
+<AccordionGroup>
+  <Accordion title="Why sequential scheduling for evaluation?">
+    Sequential scheduling denoises each predicted frame independently, conditioning on all previously generated frames in an autoregressive fashion. This produces the highest quality outputs because each frame benefits from a full 250-step DDIM chain rather than sharing denoising budget across the entire clip.
+
+    `full_sequence` mode denoises all frames jointly in a single pass with 50 DDIM steps. It is faster — useful during development and ablations — but consistently yields lower PSNR, SSIM, and LPIPS than sequential at the same step budget. Using sequential for final reported numbers ensures results are both highest quality and reproducible: the same checkpoint and seed always produce the same 256 clips with the same scores.
+  </Accordion>
+</AccordionGroup>
+
+<CardGroup cols={2}>
+  <Card title="Evaluation overview" icon="chart-bar" href="/evaluation/overview">
+    Run the evaluate_only profile, interpret outputs, and reproduce published numbers.
+  </Card>
+  <Card title="Design choices" icon="flask" href="/training/design-choices">
+    Full ablation tables for prediction target, action injection, and model scale.
+  </Card>
+</CardGroup>

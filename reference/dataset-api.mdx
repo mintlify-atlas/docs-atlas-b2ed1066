@@ -1,0 +1,295 @@
+---
+title: "DataSource and WorldModelDataset API reference"
+description: "Complete API reference for Nano World Model's data loading layer: create_world_model_dataset(), DataSource interface, TrajectoryData, and sampling modes."
+---
+
+The data loading layer uses a two-layer design: a `DataSource` reads raw trajectories from files or HuggingFace, while `WorldModelDataset` slices those trajectories into fixed-length clips, normalizes them, and exposes a standard PyTorch `Dataset`. All datasets return `{video, action, video_name}` batches, giving training code a single unified interface regardless of the underlying data format.
+
+```
+Training Code (train_pl.py)
+            ↓
+    WorldModelDataset ← Slicing, normalization, batching
+            ↓
+        DataSource ← Load trajectories from storage
+            ↓
+    Files / HuggingFace ← Raw data
+```
+
+## `create_world_model_dataset()`
+
+The primary factory function. Creates a `DataSource` internally and wraps it in a `WorldModelDataset` configured for the requested split.
+
+```python
+from wm_datasets import create_world_model_dataset
+
+dataset = create_world_model_dataset(
+    dataset_name="point_maze",
+    data_path="/data/point_maze",
+    num_frames=16,
+    frame_interval=1,
+    split="train",
+)
+```
+
+**Returns:** `WorldModelDataset`
+
+### Parameters
+
+<ParamField path="dataset_name" type="string" required>
+  Dataset identifier. Supported values: `point_maze`, `wall`, `pusht`, `rope`, `granular`, `rt1`, `csgo`.
+</ParamField>
+
+<ParamField path="data_path" type="string">
+  Path to the dataset directory on the local filesystem. Required for all datasets except LeRobot HuggingFace datasets.
+</ParamField>
+
+<ParamField path="repo_id" type="string">
+  HuggingFace repository ID for LeRobot datasets (e.g., `IPEC-COMMUNITY/fractal20220817_data_lerobot`). Use instead of `data_path` for HF-hosted data.
+</ParamField>
+
+<ParamField path="num_frames" type="integer" default="16">
+  Number of frames per training clip. Determines the temporal length `T` of every batch element.
+</ParamField>
+
+<ParamField path="frame_interval" type="integer" default="1">
+  Frame skip factor. `1` loads every frame; `2` loads every other frame; `5` loads every fifth frame. Actions within the skipped span are concatenated into a single action vector, so `action_dim` in the batch is `raw_action_dim × frame_interval`.
+</ParamField>
+
+<ParamField path="image_size" type="tuple" default="(256, 256)">
+  Target spatial resolution `(H, W)` for all video frames. Frames are resized to this size using bilinear interpolation (`resize_mode="stretch"`) or letterbox padding (`resize_mode="pad"`).
+</ParamField>
+
+<ParamField path="split" type="string" default="train">
+  Which split to return. One of `"train"` or `"val"`. The split is determined by `split_ratio` applied to the shuffled trajectory list.
+</ParamField>
+
+<ParamField path="split_ratio" type="float" default="0.9">
+  Fraction of trajectories assigned to the training split. The remaining `1 - split_ratio` fraction becomes the validation split. Ignored when separate `data_path_train` / `data_path_val` paths are used.
+</ParamField>
+
+<ParamField path="normalize_action" type="boolean" default="true">
+  When `true`, actions are normalized to approximately `[-1, 1]` using per-dimension mean and standard deviation computed from the training split. Statistics are cached to disk after first computation.
+</ParamField>
+
+<ParamField path="slice_mode" type="string" default="exhaustive">
+  Slicing strategy. `"exhaustive"` pre-computes all possible sliding-window clips at construction time (deterministic, higher memory). `"random"` samples a random clip per trajectory at runtime (memory-efficient, non-deterministic order).
+</ParamField>
+
+<ParamField path="stride" type="integer" default="1">
+  Sliding-window stride used only in `exhaustive` mode. `stride=1` maximizes data utilization (every possible clip). Larger values reduce the number of pre-computed slices. Ignored in `random` mode.
+</ParamField>
+
+<ParamField path="**kwargs" type="object">
+  Dataset-specific keyword arguments forwarded to the underlying `DataSource`. See [Dataset-specific kwargs](#dataset-specific-kwargs) below.
+</ParamField>
+
+## `create_train_val_datasets()`
+
+Convenience function that creates both the training and validation datasets in a single call. When using the default `split_ratio` path, the `DataSource` is created once and shared, so normalization statistics are computed only from the training split and inherited by the validation dataset.
+
+```python
+from wm_datasets import create_train_val_datasets
+
+train_dataset, val_dataset = create_train_val_datasets(
+    dataset_name="point_maze",
+    data_path="/data/point_maze",
+    num_frames=16,
+    frame_interval=3,
+    split_ratio=0.9,
+    train_slice_mode="exhaustive",
+    val_slice_mode="exhaustive",
+    stride=1,
+)
+```
+
+The function also accepts `data_path_train` and `data_path_val` to point training and validation at separate directories, and `train_file_list` / `val_file_list` to use explicit per-file splits (used by CSGO).
+
+**Returns:** `Tuple[WorldModelDataset, WorldModelDataset]` — `(train_dataset, val_dataset)`
+
+## `DataSource` interface
+
+`DataSource` is an abstract base class. Every concrete implementation must provide the following methods:
+
+```python
+from wm_datasets.data_source import DataSource, TrajectoryData
+import torch
+
+class MyDataSource(DataSource):
+    def get_num_trajectories(self) -> int:
+        """Return total number of trajectories in this data source."""
+        ...
+
+    def load_trajectory(self, index: int) -> TrajectoryData:
+        """Load metadata (states, actions, seq_length) for one trajectory."""
+        ...
+
+    def load_visual_frames(
+        self, index: int, start: int, end: int, step: int
+    ) -> torch.Tensor:
+        """Load frames [start:end:step] for trajectory `index`. Returns [T, C, H, W]."""
+        ...
+
+    @property
+    def action_dim(self) -> int:
+        """Raw action dimension (before frame_interval stacking)."""
+        ...
+
+    @property
+    def state_dim(self) -> int:
+        """State dimension, or 0 for vision-only datasets."""
+        ...
+```
+
+Keeping visual frames out of `load_trajectory()` is intentional: states and actions fit in RAM and are loaded eagerly, while frames are loaded on-demand to keep memory usage low even for large datasets like CSGO.
+
+## `TrajectoryData`
+
+`load_trajectory()` returns a `TrajectoryData` dataclass:
+
+<ResponseField name="states" type="torch.Tensor">
+  Full state tensor of shape `[max_T, state_dim]`. May be padded beyond `seq_length`. For vision-only datasets (CSGO, RT-1), this is a zero-filled placeholder tensor (`state_dim=0` or all zeros); the field is always present and always a `torch.Tensor`.
+</ResponseField>
+
+<ResponseField name="actions" type="torch.Tensor">
+  Action tensor of shape `[max_T, action_dim]`. Aligned with `states`; valid up to index `seq_length`.
+</ResponseField>
+
+<ResponseField name="seq_length" type="integer">
+  Actual valid length of the trajectory before any padding. Slicing should use only frames `[0, seq_length)`.
+</ResponseField>
+
+<ResponseField name="meta" type="dict">
+  Additional trajectory-level metadata. Content varies by dataset (e.g., episode info, object names). May be an empty dict.
+</ResponseField>
+
+## Batch format
+
+A `DataLoader` wrapping `WorldModelDataset` yields dictionaries with the following keys:
+
+```python
+video: torch.Tensor   # [B, T, C, H, W] — float32, normalized to [-1, 1]
+action: torch.Tensor  # [B, T, action_dim] — float32, normalized if normalize_action=True
+video_name: list      # length B — unique string identifier per clip, e.g. "traj_0012_start_0040"
+```
+
+When `state_dim > 0`, batches also include:
+
+```python
+state: torch.Tensor   # [B, T, state_dim] — float32
+```
+
+## Sampling modes
+
+The two modes trade off memory against flexibility.
+
+### Exhaustive mode
+
+All possible sliding-window clips are enumerated at dataset construction time. The number of clips for a trajectory of length `L` with `num_frames=N`, `frame_interval=K`, and `stride=S` is `floor((L - N*K) / S) + 1`.
+
+```python
+# Pre-compute every possible 16-frame clip with stride 1
+dataset = create_world_model_dataset(
+    dataset_name="point_maze",
+    data_path="/data/point_maze",
+    num_frames=16,
+    slice_mode="exhaustive",
+    stride=1,   # maximum data utilization
+)
+# A 100-frame trajectory produces ~85 clips (stride=1, frame_interval=1)
+```
+
+Use exhaustive mode for small-to-medium datasets or when deterministic evaluation is required.
+
+### Random mode
+
+No slices are pre-computed. Each call to `__getitem__` samples a random start position within a randomly selected trajectory.
+
+```python
+# Sample random clips at runtime
+dataset = create_world_model_dataset(
+    dataset_name="csgo",
+    data_path="/data/csgo",
+    num_frames=16,
+    slice_mode="random",
+)
+```
+
+<Tip>For large datasets like CSGO (5000 × 1000 frames), always use `slice_mode='random'` during training. Exhaustive enumeration of all slices would produce ~5M training windows.</Tip>
+
+In `random` mode `len(dataset)` equals the number of trajectories in the split, so one epoch samples one clip per trajectory. Training code typically runs for a fixed number of gradient steps rather than full epochs.
+
+## Dataset-specific kwargs
+
+Some datasets require extra keyword arguments forwarded through `**kwargs` to the underlying `DataSource`.
+
+| Dataset | kwarg | Type | Description |
+|:--------|:------|:-----|:------------|
+| `pusht` | `use_relative_actions` | `bool` | **Required.** `True` for relative actions, `False` for absolute. |
+| `pusht` | `action_scale` | `float` | Multiply raw actions by this factor before normalization. Default `100.0`. |
+| `rope`, `granular` | `object_name` | `str` | Deformable object variant. Defaults to `dataset_name` if omitted. |
+| `csgo` | *(no extra kwargs)* | — | Uses config file overrides (`file_list`, `use_auxiliary_state`) handled internally. |
+| `rt1` | `root` | `str` | Optional path to a local HuggingFace mirror, bypassing network download. |
+
+## Registering a new `DataSource`
+
+<Steps>
+  <Step title="Implement the DataSource subclass">
+    Create your class in `src/wm_datasets/data_source/` implementing all five abstract members:
+
+    ```python
+    # src/wm_datasets/data_source/my_source.py
+    from .base import DataSource, TrajectoryData
+    import torch
+
+    class MyDataSource(DataSource):
+        def __init__(self, data_path: str, **kwargs):
+            # Load states and actions into memory here
+            pass
+
+        def get_num_trajectories(self) -> int:
+            return len(self.trajectories)
+
+        def load_trajectory(self, index: int) -> TrajectoryData:
+            # Return TrajectoryData(states, actions, seq_length, meta)
+            pass
+
+        def load_visual_frames(
+            self, index: int, start: int, end: int, step: int
+        ) -> torch.Tensor:
+            # Load and return frames as [T, C, H, W]
+            pass
+
+        @property
+        def action_dim(self) -> int:
+            return self._action_dim
+
+        @property
+        def state_dim(self) -> int:
+            return self._state_dim
+    ```
+  </Step>
+
+  <Step title="Register in the factory">
+    Add a branch to `create_data_source()` in `src/wm_datasets/data_source/factory.py`:
+
+    ```python
+    if dataset_name == "my_dataset":
+        return MyDataSource(data_path, **kwargs)
+    ```
+  </Step>
+
+  <Step title="Create a dataset config">
+    Add a config file so Hydra can compose it:
+
+    ```yaml
+    # src/configs/dataset/my_dataset/train.yaml
+    name: my_dataset
+    data_path: ${dataset_dir}/my_dataset
+    num_frames: 16
+    frame_interval: 1
+    slice_mode: exhaustive
+    stride: 1
+    normalize_action: true
+    ```
+  </Step>
+</Steps>

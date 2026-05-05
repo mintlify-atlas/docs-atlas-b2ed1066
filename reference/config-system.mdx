@@ -1,0 +1,236 @@
+---
+title: "Hydra configuration system reference"
+description: "Complete reference for Nano World Model's Hydra config layout: experiment profiles, model configs, dataset configs, path setup, and CLI override patterns."
+---
+
+All training, evaluation, and planning runs go through `src/main.py`, which uses [Hydra](https://hydra.cc) to compose a final config from four groups — `model`, `dataset`, `experiment`, and `planning` — plus CLI overrides. You never edit a single monolithic config file; instead you mix and match group configs and override individual keys on the command line.
+
+<Note>CLI overrides always take precedence over config files and environment variables.</Note>
+
+## Config layout
+
+Every group lives under `src/configs/`. The directory tree below shows all shipped configs:
+
+```
+src/configs/
+├── config.yaml                  # Top-level — picks defaults from each group
+├── experiment/                  # End-to-end run profiles (entry point)
+│   ├── default.yaml             # Base training profile (training/eval/diffusion/infra)
+│   ├── csgo.yaml                # CSGO main training run
+│   ├── rt1.yaml                 # RT-1 main training run
+│   ├── ablation_rt1.yaml        # RT-1 ablation arms (50k steps)
+│   ├── dino_wm_{env}.yaml       # DINO-WM per-env (point_maze, pusht, wall, rope, granular)
+│   ├── evaluate_only.yaml       # Evaluation-only run
+│   └── planning.yaml            # MPC planning run
+├── model/                       # Model architectures
+│   ├── nanowm_s2.yaml           # NanoWM-S/2 (~40M params)
+│   ├── nanowm_b2.yaml           # NanoWM-B/2 (~160M params, default)
+│   ├── nanowm_l2.yaml           # NanoWM-L/2 (~460M params)
+│   └── nanowm_{s2,l2}_csgo.yaml # CSGO-specific shapes (320×512 frames)
+├── dataset/                     # Datasets
+│   ├── dino_wm/{base,point_maze,pusht,wall,rope,granular}.yaml
+│   ├── game/{base,csgo}.yaml
+│   ├── rt1/{base,rt1}.yaml
+│   └── lerobot/base.yaml
+├── planning/
+│   ├── base.yaml                # MPC + CEM defaults
+│   └── planner/cem.yaml
+└── local/
+    └── paths.yaml.example       # Template — copy to paths.yaml (gitignored) and edit
+```
+
+## How composition works
+
+`src/configs/config.yaml` picks one option from each group as its starting point:
+
+```yaml
+defaults:
+  - model: nanowm_b2
+  - dataset: dino_wm/point_maze
+  - experiment: default
+  - planning: base
+```
+
+It also resolves environment variables for paths, falling back to local defaults when variables are unset:
+
+```yaml
+dataset_dir:    ${oc.env:DATASET_DIR,./data}
+csgo_data_dir:  ${oc.env:CSGO_DATA_DIR,./data/csgo}
+vae_model_path: ${oc.env:VAE_MODEL_PATH,stabilityai/sd-vae-ft-mse}
+results_dir:    ${oc.env:RESULTS_DIR,./results}
+```
+
+Override any group on the command line — `experiment=csgo`, `dataset=rt1/rt1`, `model=nanowm_l2` — and override individual keys with dotted paths such as `training.max_steps=100000`.
+
+## Experiment profiles
+
+Every run starts with `experiment=<name>`. The chosen profile composes on top of `default.yaml`, then `dataset=`, `model=`, and any CLI overrides apply.
+
+| Profile | What it sets |
+|:--------|:-------------|
+| `default` | Base training (1M steps, lr=1e-4, bs=8, pred-v + cosine + ZTSNR) |
+| `csgo` | lr=1e-5, bs=6, max_steps=50k (CSGO-specific) |
+| `rt1` | RT-1 main training defaults |
+| `ablation_rt1` | RT-1 ablation arms (50k steps) |
+| `dino_wm_{env}` | DINO-WM env-specific overrides |
+| `evaluate_only` | `tasks=[evaluate]`, full validation set |
+| `planning` | `tasks=[planning]`, requires `ckpt_path=...` |
+
+## Model configs
+
+Five variants are shipped. All standard variants use 256×256 frames; the CSGO variants use 320×512.
+
+| Config | Architecture | Params | Frames | Image size |
+|:-------|:-------------|:-------|:-------|:-----------|
+| `nanowm_s2` | NanoWM-S/2 | ~40M | 4 | 256×256 |
+| `nanowm_b2` | NanoWM-B/2 (default) | ~160M | 4 | 256×256 |
+| `nanowm_l2` | NanoWM-L/2 | ~460M | 4 | 256×256 |
+| `nanowm_s2_csgo` | NanoWM-S/2 (CSGO) | ~40M | 4 | 320×512 |
+| `nanowm_l2_csgo` | NanoWM-L/2 (CSGO) | ~460M | 4 | 320×512 |
+
+Action injection is configured inside each model config and can be overridden per run:
+
+```yaml
+action_injection:
+  type: additive  # additive | adaln_fuse | adaln | film | cross_attention
+```
+
+## Dataset configs
+
+Each dataset family has a `base.yaml` that fixes the schema, plus per-dataset override files.
+
+### DINO-WM (`src/configs/dataset/dino_wm/`)
+
+```yaml
+# base.yaml — exhaustive train/val sampling, validation_size=32
+# point_maze.yaml — frame_interval=5, action_dim=2, action_scale=1.0
+# pusht.yaml      — frame_interval=5, relative actions, action_scale=100
+# wall.yaml       — frame_interval=5, action_dim=2
+# rope.yaml       — deformable scene
+# granular.yaml   — deformable granular scene
+```
+
+### Game (`src/configs/dataset/game/`)
+
+```yaml
+# csgo.yaml — train_slice_mode=random (5000 episodes × 1000 frames),
+#             val_slice_mode=exhaustive with fixed start indices
+#             action_dim=51 (keys + mouse), normalize_action=False
+```
+
+### RT-1 (`src/configs/dataset/rt1/`)
+
+```yaml
+# rt1.yaml — LeRobot HF dataset (IPEC-COMMUNITY/fractal20220817_data_lerobot),
+#            train_slice_mode=random (87k episodes), action_dim=7
+```
+
+### LeRobot (`src/configs/dataset/lerobot/`)
+
+```yaml
+# base.yaml — generic LeRobot HuggingFace dataset schema;
+#             set repo_id to point at your HF dataset
+```
+
+## Path configuration
+
+The codebase reads dataset and checkpoint paths from environment variables, using `./data` and `./results` as fallbacks. Two approaches are supported:
+
+<Tabs>
+  <Tab title="Option 1 — environment variables">
+    Works everywhere with no file changes:
+
+    ```bash
+    export DATASET_DIR=/path/to/dino_wm_data
+    export CSGO_DATA_DIR=/path/to/csgo
+    export RT1_DATA_ROOT=/path/to/rt1_fractal
+    export VAE_MODEL_PATH=/path/to/vae   # or omit to use HF default
+    export RESULTS_DIR=/path/to/results
+    ```
+  </Tab>
+  <Tab title="Option 2 — local/paths.yaml">
+    Copy the example template and edit it (the file is gitignored):
+
+    ```bash
+    cp src/configs/local/paths.yaml.example src/configs/local/paths.yaml
+    # Edit dataset_dir / csgo_data_dir / vae_model_path / results_dir
+    ```
+  </Tab>
+</Tabs>
+
+CLI overrides such as `dataset_dir=/path` also work and take the highest priority.
+
+## Common override patterns
+
+```bash
+# Train CSGO with the L/2 model
+python src/main.py experiment=csgo dataset=game/csgo model=nanowm_l2_csgo
+
+# Train DINO-WM PushT for 100k steps
+python src/main.py experiment=dino_wm_pusht dataset=dino_wm/pusht model=nanowm_b2 \
+    training.max_steps=100000
+
+# Switch action injection (any experiment)
+python src/main.py experiment=ablation_rt1 dataset=rt1/rt1 \
+    model.action_injection.type=film
+
+# Resume from a checkpoint
+python src/main.py experiment=csgo dataset=game/csgo model=nanowm_l2_csgo \
+    resume_from_checkpoint=<path/to/ckpt>
+
+# Disable wandb for one run
+python src/main.py experiment=csgo dataset=game/csgo model=nanowm_l2_csgo \
+    wandb.enabled=false
+```
+
+## Key config sections at runtime
+
+The fully composed config has these top-level keys. Inspect any of them with `--cfg job`.
+
+| Key | Source | Notes |
+|:----|:-------|:------|
+| `model.*` | `model=...` | Architecture, action injection, scheduling, sampling steps |
+| `dataset.*` | `dataset=...` | Data paths, splits, sampling modes, action/state dims |
+| `experiment.training.*` | `experiment=...` | Optimizer, batch size, max_steps, checkpointing |
+| `experiment.evaluation.*` | `experiment=...` | Val size, FID/i3d metrics, scheduling override |
+| `experiment.diffusion.*` | `experiment=...` | Noise schedule, pred target, ZTSNR, snr_gamma, timestep sampler |
+| `experiment.infra.*` | `experiment=...` | Mixed precision, num_workers, compile, seed, num_nodes |
+| `planning.*` | `planning=...` | MPC horizon, CEM samples, goal source |
+| `wandb.*` | `config.yaml` + env | Entity, project, mode |
+| `hydra.run.dir` | `config.yaml` | Output directory pattern |
+
+## Debugging
+
+Print the resolved config without running a full training job:
+
+```bash
+# Print the full resolved config
+python src/main.py experiment=csgo dataset=game/csgo --cfg job
+
+# Print just one section
+python src/main.py experiment=csgo dataset=game/csgo --cfg job --package experiment.training
+```
+
+## Common errors
+
+<AccordionGroup>
+  <Accordion title="ConfigCompositionException: Could not load experiment=foo">
+    The experiment name is misspelled or the corresponding YAML file does not exist. Check `src/configs/experiment/` for available profiles and verify the spelling of the `experiment=` argument.
+  </Accordion>
+
+  <Accordion title="MissingMandatoryValue: Missing mandatory value: ckpt_path">
+    The `planning` experiment profile requires a checkpoint path. Pass it on the command line:
+
+    ```bash
+    python src/main.py experiment=planning ckpt_path=/path/to/checkpoint.ckpt
+    ```
+  </Accordion>
+
+  <Accordion title="Cannot resolve interpolation: ${oc.env:DATASET_DIR}">
+    The `DATASET_DIR` environment variable is not set and no fallback path was found. Either export the variable before running, or pass the path directly on the command line:
+
+    ```bash
+    python src/main.py experiment=csgo dataset_dir=/path/to/data
+    ```
+  </Accordion>
+</AccordionGroup>

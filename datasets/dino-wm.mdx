@@ -1,0 +1,180 @@
+---
+title: "DINO-WM simulated environments"
+description: "Download and configure the five DINO-WM datasets: Point Maze, PushT, Wall, Rope, and Granular. Pure-vision simulated environments with 2D action spaces."
+---
+
+The DINO-WM dataset family contains five simulated environments originally released alongside the [DINO-WM paper](https://github.com/gaoyuezhou/dino_wm). All five are pure-vision environments — the world model receives only pixel observations, with no privileged state. Each uses a 2D continuous action space. Frames are 256×256 and every config sets `frame_interval=5`, so the model sees one frame every five timesteps of the underlying simulation.
+
+## Download
+
+Data is hosted on [OSF](https://osf.io/bmw48/?view_only=a56a296ce3b24cceaf408383a175ce28). Download and unzip the relevant subfolders following the DINO-WM README. After extraction, the directory tree should look like this:
+
+```
+${DATASET_DIR}/
+├── point_maze/
+├── pusht_noise/
+│   ├── train/
+│   └── val/
+├── wall_single/
+└── deformable/        # rope and granular share this directory
+```
+
+Set the root path before training:
+
+```bash
+export DATASET_DIR=/path/to/dino_wm_data
+```
+
+## Environment summary
+
+| Environment | Trajectories | Action dim | Notes |
+|---|---|---|---|
+| Point Maze | ~500 | 2 | Goal-reaching in a maze |
+| PushT | ~1 000 | 2 | Relative delta actions, `action_scale=100`, `with_velocity=True` |
+| Wall | ~500 | 2 | Push object past a wall |
+| Rope | ~500 | 2 | Deformable rope manipulation |
+| Granular | ~500 | 2 | Deformable granular material |
+
+<Note>
+All DINO-WM configs use `frame_interval=5` and exhaustive train/val sampling. Training loads every possible fixed-length clip from each trajectory.
+</Note>
+
+## Per-environment configs
+
+<AccordionGroup>
+  <Accordion title="Point Maze">
+    Config file: `src/configs/dataset/dino_wm/point_maze.yaml`
+
+    ```yaml
+    defaults:
+      - dino_wm/base
+
+    name: "point_maze"
+    loader:
+      data_path: "${dataset_dir}/point_maze"
+      frame_interval: 5
+    spec:
+      action_dim: 2
+      action_scale: 1.0
+    ```
+
+    Train command:
+
+    ```bash
+    python src/main.py experiment=dino_wm_point_maze dataset=dino_wm/point_maze model=nanowm_b2
+    ```
+  </Accordion>
+
+  <Accordion title="PushT" defaultOpen={true}>
+    Config file: `src/configs/dataset/dino_wm/pusht.yaml`
+
+    PushT is the most distinctive environment. Actions are **relative delta moves** (not absolute positions), scaled by `action_scale=100`, and the dataset also provides velocity observations (`with_velocity=True`).
+
+    ```yaml
+    defaults:
+      - dino_wm/base
+
+    name: "pusht"
+    loader:
+      data_path: "${dataset_dir}/pusht_noise"
+      frame_interval: 5
+      use_relative_actions: true
+      action_scale: 100
+      with_velocity: true
+    spec:
+      action_dim: 2
+    ```
+
+    Train command:
+
+    ```bash
+    python src/main.py experiment=dino_wm_pusht dataset=dino_wm/pusht model=nanowm_b2
+    ```
+  </Accordion>
+
+  <Accordion title="Wall">
+    Config file: `src/configs/dataset/dino_wm/wall.yaml`
+
+    ```yaml
+    defaults:
+      - dino_wm/base
+
+    name: "wall"
+    loader:
+      data_path: "${dataset_dir}/wall_single"
+      frame_interval: 5
+    spec:
+      action_dim: 2
+      action_scale: 1.0
+    ```
+
+    Train command:
+
+    ```bash
+    python src/main.py experiment=dino_wm_wall dataset=dino_wm/wall model=nanowm_b2
+    ```
+  </Accordion>
+
+  <Accordion title="Rope">
+    Config file: `src/configs/dataset/dino_wm/rope.yaml`
+
+    Rope and Granular share the same `deformable/` directory; the `object_name` key selects which object is loaded.
+
+    ```yaml
+    defaults:
+      - dino_wm/base
+
+    name: "rope"
+    loader:
+      data_path: "${dataset_dir}/deformable"
+      object_name: "rope"
+      frame_interval: 5
+    spec:
+      action_dim: 2
+      action_scale: 1.0
+    ```
+
+    Train command:
+
+    ```bash
+    python src/main.py experiment=dino_wm_rope dataset=dino_wm/rope model=nanowm_b2
+    ```
+  </Accordion>
+
+  <Accordion title="Granular">
+    Config file: `src/configs/dataset/dino_wm/granular.yaml`
+
+    ```yaml
+    defaults:
+      - dino_wm/base
+
+    name: "granular"
+    loader:
+      data_path: "${dataset_dir}/deformable"
+      object_name: "granular"
+      frame_interval: 5
+    spec:
+      action_dim: 2
+      action_scale: 1.0
+    ```
+
+    Train command:
+
+    ```bash
+    python src/main.py experiment=dino_wm_granular dataset=dino_wm/granular model=nanowm_b2
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Base config
+
+All five environments inherit from `src/configs/dataset/dino_wm/base.yaml`, which sets:
+
+```yaml
+train_slice_mode: "exhaustive"
+val_slice_mode: "exhaustive"
+validation_size: 32
+normalize_action: true
+```
+
+Exhaustive sampling pre-computes every valid `[start, start+T]` window across all trajectories. This is practical for DINO-WM because total data volume is small (a few hundred episodes of 100–200 frames each).

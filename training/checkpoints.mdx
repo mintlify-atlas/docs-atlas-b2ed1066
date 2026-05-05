@@ -1,0 +1,88 @@
+---
+title: "Pretrained checkpoints"
+description: "Download NanoWM pretrained checkpoints from Hugging Face for DINO-WM, RT-1, and CSGO — best-config runs and all 11 ablation arm checkpoints."
+---
+
+Pretrained checkpoints are hosted on Hugging Face under the [knightnemo](https://huggingface.co/knightnemo) collection. "Best-config" checkpoints use the winning settings identified through ablation: prediction target v, additive action injection, cosine schedule with zero terminal SNR (ZTSNR), and NanoWM-B/2 — except CSGO, which uses NanoWM-L/2 to handle the wider 320×512 frames and 51-dimensional action space. Ablation arm checkpoints let you inspect individual design choices without re-running training.
+
+## Best-config checkpoints
+
+These are the reference checkpoints for reproducing published evaluation numbers. All use pred-v, additive injection, and cosine + ZTSNR unless noted.
+
+| Domain | Checkpoint | Steps |
+|:-------|:-----------|:------|
+| DINO-WM Point Maze | [nanowm-b2-dino-wm-point-maze-30k](https://huggingface.co/knightnemo/nanowm-b2-dino-wm-point-maze-30k) | 30k |
+| DINO-WM Wall | [nanowm-b2-dino-wm-wall-15k](https://huggingface.co/knightnemo/nanowm-b2-dino-wm-wall-15k) | 15k |
+| DINO-WM Rope | [nanowm-b2-dino-wm-rope-15k](https://huggingface.co/knightnemo/nanowm-b2-dino-wm-rope-15k) | 15k |
+| DINO-WM Granular | [nanowm-b2-dino-wm-granular-15k](https://huggingface.co/knightnemo/nanowm-b2-dino-wm-granular-15k) | 15k |
+| DINO-WM PushT | [nanowm-b2-dino-wm-pusht-100k](https://huggingface.co/knightnemo/nanowm-b2-dino-wm-pusht-100k) | 100k |
+| RT-1 (fractal) | [nanowm-b2-rt1-300k](https://huggingface.co/knightnemo/nanowm-b2-rt1-300k) | 300k |
+| CSGO | [nanowm-l2-csgo-50k](https://huggingface.co/knightnemo/nanowm-l2-csgo-50k) | 50k |
+| CSGO | [nanowm-l2-csgo-100k](https://huggingface.co/knightnemo/nanowm-l2-csgo-100k) | 100k |
+
+## Ablation arm checkpoints
+
+All 11 ablation arms were trained with `experiment=ablation_rt1` (NanoWM-B/2, 50k steps, RT-1 fractal) varying one axis at a time. See [design choices](/training/design-choices) for the full metric tables.
+
+| Axis | Variant | Checkpoint |
+|:-----|:--------|:-----------|
+| Prediction target | pred-v (reference) | [nanowm-b2-rt1-abl-pred-v-50k](https://huggingface.co/knightnemo/nanowm-b2-rt1-abl-pred-v-50k) |
+| Prediction target | pred-x | [nanowm-b2-rt1-abl-pred-x-50k](https://huggingface.co/knightnemo/nanowm-b2-rt1-abl-pred-x-50k) |
+| Prediction target | pred-ε | [nanowm-b2-rt1-abl-pred-epsilon-50k](https://huggingface.co/knightnemo/nanowm-b2-rt1-abl-pred-epsilon-50k) |
+| Action injection | adaLN | [nanowm-b2-rt1-abl-inj-adaln-50k](https://huggingface.co/knightnemo/nanowm-b2-rt1-abl-inj-adaln-50k) |
+| Action injection | adaLN-fuse | [nanowm-b2-rt1-abl-inj-adaln-fuse-50k](https://huggingface.co/knightnemo/nanowm-b2-rt1-abl-inj-adaln-fuse-50k) |
+| Action injection | FiLM | [nanowm-b2-rt1-abl-inj-film-50k](https://huggingface.co/knightnemo/nanowm-b2-rt1-abl-inj-film-50k) |
+| Action injection | cross-attention | [nanowm-b2-rt1-abl-inj-cross-attention-50k](https://huggingface.co/knightnemo/nanowm-b2-rt1-abl-inj-cross-attention-50k) |
+| Model scale | NanoWM-S/2 (~40M) | [nanowm-s2-rt1-abl-scale-s2-50k](https://huggingface.co/knightnemo/nanowm-s2-rt1-abl-scale-s2-50k) |
+| Model scale | NanoWM-L/2 (~460M) | [nanowm-l2-rt1-abl-scale-l2-50k](https://huggingface.co/knightnemo/nanowm-l2-rt1-abl-scale-l2-50k) |
+
+<Note>
+  The additive injection arm (pred-v reference) serves double duty: it is listed under both the prediction target and action injection ablations since it is the shared reference checkpoint for both axes.
+</Note>
+
+## Using a checkpoint
+
+### Evaluation only
+
+To run the evaluation loop on a downloaded checkpoint without training:
+
+```bash
+python src/main.py experiment=evaluate_only dataset=rt1/rt1 model=nanowm_b2 \
+    ckpt_path=/path/to/nanowm-b2-rt1-300k/checkpoint.ckpt
+```
+
+### MPC planning
+
+To use a checkpoint for model-predictive control:
+
+```bash
+python src/main.py experiment=planning dataset=dino_wm/pusht model=nanowm_b2 \
+    ckpt_path=/path/to/nanowm-b2-dino-wm-pusht-100k/checkpoint.ckpt
+```
+
+## Evaluating a downloaded checkpoint
+
+To reproduce the published numbers for the RT-1 300k best-config checkpoint:
+
+```bash
+# Download the checkpoint
+huggingface-cli download knightnemo/nanowm-b2-rt1-300k \
+    --local-dir ./checkpoints/nanowm-b2-rt1-300k
+
+# Run evaluation
+python src/main.py experiment=evaluate_only dataset=rt1/rt1 model=nanowm_b2 \
+    ckpt_path=./checkpoints/nanowm-b2-rt1-300k/checkpoint.ckpt
+```
+
+For DINO-WM environments, swap the `dataset` and `model` flags to match the checkpoint domain. See [evaluation](/evaluation/overview) for the full workflow and result tables.
+
+## See also
+
+<CardGroup cols={2}>
+  <Card title="Design choices" icon="flask" href="/training/design-choices">
+    Metric tables and findings for each ablation axis.
+  </Card>
+  <Card title="Evaluation" icon="chart-bar" href="/evaluation/overview">
+    Reproduce published PSNR, SSIM, LPIPS, and FID numbers.
+  </Card>
+</CardGroup>

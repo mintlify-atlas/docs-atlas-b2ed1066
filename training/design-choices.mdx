@@ -1,0 +1,128 @@
+---
+title: "Training design choices and ablations"
+description: "Head-to-head comparison of prediction targets (v, x, ε), five action injection methods, and three model scales on RT-1 and PushT with per-arm HF checkpoints."
+---
+
+NanoWM's defaults were chosen empirically by ablating one axis at a time while holding everything else constant. The primary benchmark is RT-1 (fractal), using NanoWM-B/2 trained for 50k steps. Each ablation arm ships its own checkpoint on Hugging Face so you can inspect predictions directly rather than re-running. The findings for PushT (a lower-dimensional control task) are included where results differ meaningfully from RT-1.
+
+## Prediction target
+
+NanoWM supports three diffusion prediction targets: **v** (velocity), **x** (clean data), and **ε** (epsilon/noise). Each arm runs in its native schedule — cosine + ZTSNR for v and x, linear without ZTSNR for ε, since cosine + ε is numerically degenerate at `t=T`. This ensures the comparison isolates the prediction target rather than the schedule.
+
+| Target | PSNR ↑ | SSIM ↑ | LPIPS ↓ | FID ↓ | Schedule | Checkpoint |
+|:-------|:-------|:-------|:--------|:------|:---------|:-----------|
+| **v** | 23.07 | 0.760 | 0.207 | **42.27** | cosine + ZTSNR | [nanowm-b2-rt1-abl-pred-v-50k](https://huggingface.co/knightnemo/nanowm-b2-rt1-abl-pred-v-50k) |
+| x | **23.37** | **0.783** | **0.184** | 42.99 | cosine + ZTSNR | [nanowm-b2-rt1-abl-pred-x-50k](https://huggingface.co/knightnemo/nanowm-b2-rt1-abl-pred-x-50k) |
+| ε | 21.89 | 0.739 | 0.225 | 48.86 | linear | [nanowm-b2-rt1-abl-pred-epsilon-50k](https://huggingface.co/knightnemo/nanowm-b2-rt1-abl-pred-epsilon-50k) |
+
+**Findings**: v wins on FID by a small margin; x wins on PSNR, SSIM, and LPIPS; both beat ε meaningfully across all metrics. The default is v because FID correlates best with perceptual quality at the distribution level.
+
+To switch prediction target:
+
+```bash
+python src/main.py experiment=ablation_rt1 dataset=rt1/rt1 model=nanowm_b2 \
+    experiment.diffusion.pred_name=x \
+    experiment.diffusion.noise_schedule=squaredcos_cap_v2 \
+    experiment.diffusion.zero_terminal_snr=true
+```
+
+## Action injection
+
+Five mechanisms for conditioning the transformer on action embeddings were compared with everything else fixed. Action embeddings always come from a shared MLP; only how they enter the transformer blocks differs.
+
+**RT-1 (7D end-effector, 50k steps):**
+
+| Method | PSNR ↑ | SSIM ↑ | LPIPS ↓ | FID ↓ | Params | Checkpoint |
+|:-------|:-------|:-------|:--------|:------|:-------|:-----------|
+| additive | 23.07 | 0.760 | 0.207 | 42.27 | 158.6M | [pred-v-50k](https://huggingface.co/knightnemo/nanowm-b2-rt1-abl-pred-v-50k) |
+| adaLN | 23.19 | 0.762 | 0.206 | 43.62 | 158.6M | [inj-adaln-50k](https://huggingface.co/knightnemo/nanowm-b2-rt1-abl-inj-adaln-50k) |
+| adaLN-fuse | 23.10 | 0.762 | 0.206 | 43.03 | 158.6M | [inj-adaln-fuse-50k](https://huggingface.co/knightnemo/nanowm-b2-rt1-abl-inj-adaln-fuse-50k) |
+| **FiLM** | **23.20** | **0.763** | **0.203** | **40.62** | 172.8M | [inj-film-50k](https://huggingface.co/knightnemo/nanowm-b2-rt1-abl-inj-film-50k) |
+| cross-attention | 20.82 | 0.721 | 0.242 | 51.12 | 187.0M | [inj-cross-attention-50k](https://huggingface.co/knightnemo/nanowm-b2-rt1-abl-inj-cross-attention-50k) |
+
+**PushT (2D actions, NanoWM-B/2, 30k steps, 256 fixed val samples):**
+
+| Method | PSNR ↑ | SSIM ↑ | LPIPS ↓ | FID ↓ | Extra params |
+|:-------|:-------|:-------|:--------|:------|:-------------|
+| **additive** | **26.20** | **0.962** | 0.053 | **23.89** | 0 |
+| adaLN-fuse | 26.17 | 0.961 | **0.051** | 30.28 | 0 |
+| adaLN | 26.09 | 0.960 | 0.053 | 26.32 | ~42.5M |
+| cross-attention | 25.95 | 0.959 | 0.055 | 28.64 | ~28.3M |
+| FiLM | 25.88 | 0.960 | 0.056 | 25.45 | ~14.4M |
+
+**Findings**: The simple additive baseline wins on PushT with zero extra parameters — for low-dimensional actions (2D), the injection mechanism barely matters; all five land within 0.32 PSNR. On the higher-dimensional RT-1 (7D end-effector), FiLM edges out additive on FID; other metrics are tighter. Cross-attention is consistently the weakest at this scale. The default is `additive` for the best quality-to-parameter-count ratio.
+
+<Tip>
+  FiLM is worth trying for high-dimensional action spaces (e.g., RT-1's 7D end-effector) where extra expressivity can improve FID noticeably.
+</Tip>
+
+To switch action injection:
+
+```bash
+python src/main.py experiment=ablation_rt1 dataset=rt1/rt1 model=nanowm_b2 \
+    model.action_injection.type=film
+```
+
+Valid values: `additive`, `adaln`, `adaln_fuse`, `film`, `cross_attention`.
+
+## Model scale
+
+Three model sizes were compared by sweeping width, depth, and patch size. NanoWM-B/2 is the reference; S/2 is roughly 4× smaller, L/2 is roughly 3× larger.
+
+| Architecture | Params | PSNR ↑ | SSIM ↑ | LPIPS ↓ | FID ↓ | Checkpoint |
+|:-------------|:-------|:-------|:-------|:--------|:------|:-----------|
+| NanoWM-S/2 | 39.8M | 22.30 | 0.739 | 0.230 | 54.95 | [scale-s2-50k](https://huggingface.co/knightnemo/nanowm-s2-rt1-abl-scale-s2-50k) |
+| NanoWM-B/2 | 158.6M | 23.07 | 0.760 | 0.207 | 42.27 | [pred-v-50k](https://huggingface.co/knightnemo/nanowm-b2-rt1-abl-pred-v-50k) |
+| **NanoWM-L/2** | ~460M | **23.62** | **0.777** | **0.186** | **36.31** | [scale-l2-50k](https://huggingface.co/knightnemo/nanowm-l2-rt1-abl-scale-l2-50k) |
+
+Gains are monotonic across all four metrics — no scaling break is visible at 460M parameters. The default is NanoWM-B/2, which offers the best quality-to-cost trade-off for most uses. Use L/2 when generation quality is the priority; use S/2 when iteration speed matters more.
+
+To train with a different scale:
+
+```bash
+# NanoWM-L/2
+python src/main.py experiment=ablation_rt1 dataset=rt1/rt1 model=nanowm_l2
+
+# NanoWM-S/2
+python src/main.py experiment=ablation_rt1 dataset=rt1/rt1 model=nanowm_s2
+```
+
+## Reproducing ablation arms
+
+All 11 ablation arms use `experiment=ablation_rt1` (50k steps, NanoWM-B/2 unless overridden). Swap the override keys to reproduce any arm:
+
+<Note>
+  All 11 ablation checkpoints are available on Hugging Face under the [knightnemo](https://huggingface.co/knightnemo) collection, so you can download and inspect predictions without re-running the full 50k-step training.
+</Note>
+
+```bash
+# pred=x arm
+python src/main.py experiment=ablation_rt1 dataset=rt1/rt1 model=nanowm_b2 \
+    experiment.diffusion.pred_name=x \
+    experiment.diffusion.noise_schedule=squaredcos_cap_v2 \
+    experiment.diffusion.zero_terminal_snr=true
+
+# pred=ε arm (uses linear schedule)
+python src/main.py experiment=ablation_rt1 dataset=rt1/rt1 model=nanowm_b2 \
+    experiment.diffusion.pred_name=epsilon \
+    experiment.diffusion.noise_schedule=linear \
+    experiment.diffusion.zero_terminal_snr=false
+
+# FiLM injection arm
+python src/main.py experiment=ablation_rt1 dataset=rt1/rt1 model=nanowm_b2 \
+    model.action_injection.type=film
+
+# L/2 scale arm
+python src/main.py experiment=ablation_rt1 dataset=rt1/rt1 model=nanowm_l2
+```
+
+## See also
+
+<CardGroup cols={2}>
+  <Card title="Pretrained checkpoints" icon="download" href="/training/checkpoints">
+    Download best-config and ablation arm checkpoints from Hugging Face.
+  </Card>
+  <Card title="Training overview" icon="brain" href="/training/overview">
+    Environment setup, training commands, and monitoring.
+  </Card>
+</CardGroup>

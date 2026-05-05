@@ -1,0 +1,145 @@
+---
+title: "Training Nano World Model"
+description: "End-to-end guide to training NanoWM: environment setup, launching runs on DINO-WM, RT-1, and CSGO, monitoring progress, and resuming from checkpoints."
+---
+
+The NanoWM training pipeline is built on PyTorch Lightning and Hydra. All experiments — training, evaluation, and planning — run through a single entry point, `src/main.py`, with the experiment profile, dataset, and model selected via CLI flags. Hydra composes the full config from defaults plus any overrides you supply, so you can change a single knob without touching a config file.
+
+## Setup
+
+<Steps>
+  <Step title="Create the conda environment">
+    ```bash
+    conda env create -f environment.yml && conda activate nanowm
+    ```
+  </Step>
+  <Step title="Download the i3d model for FID/FVD evaluation">
+    Periodic FID and FVD validation requires an i3d torchscript file:
+
+    ```bash
+    mkdir -p pretrained_models/i3d
+    curl -L "https://www.dropbox.com/scl/fi/c5nfs6c422nlpj880jbmh/i3d_torchscript.pt?rlkey=x5xcjsrz0818i4qxyoglp5bb8&dl=1" \
+        -o pretrained_models/i3d/i3d_torchscript.pt
+    ```
+  </Step>
+  <Step title="Configure data paths">
+    Set environment variables pointing to your datasets and results directory, or copy the `local/paths.yaml` template (see [config system](/reference/config-system)):
+
+    ```bash
+    export DATASET_DIR=/path/to/dino_wm_data    # DINO-WM environments
+    export CSGO_DATA_DIR=/path/to/csgo          # CSGO
+    export RT1_DATA_ROOT=/path/to/rt1_fractal   # RT-1 (LeRobot fractal)
+    export RESULTS_DIR=/path/to/results         # checkpoints and logs
+    ```
+  </Step>
+</Steps>
+
+## Launching training
+
+Pick the experiment profile that matches your domain. Each profile sets sensible defaults for that dataset (learning rate, batch size, max steps); you can override any value on the command line.
+
+<CodeGroup>
+
+```bash DINO-WM PushT (NanoWM-B/2)
+python src/main.py experiment=dino_wm_pusht dataset=dino_wm/pusht model=nanowm_b2
+```
+
+```bash CSGO (NanoWM-L/2)
+python src/main.py experiment=csgo dataset=game/csgo model=nanowm_l2_csgo
+```
+
+```bash RT-1 fractal (NanoWM-B/2)
+python src/main.py experiment=rt1 dataset=rt1/rt1 model=nanowm_b2
+```
+
+</CodeGroup>
+
+## Training loop
+
+PyTorch Lightning drives the loop. Each step samples a `[B, T, 3, H, W]` clip, encodes frames to VAE latents, samples per-frame diffusion timesteps using logit-normal sampling (SD3-style), denoises with the NanoWM transformer, computes the prediction-target loss (v / x / ε), and steps the AdamW optimizer (lr=1e-4, 1000-step warmup, cosine decay). Validation runs every `val_every_n_steps` (default 1k); FID/FVD metrics run every `metrics.log_every_n_train_steps` (default 5k).
+
+The key training knobs are:
+
+| Knob | Config key | Default |
+|:-----|:-----------|:--------|
+| Batch size | `experiment.training.batch_size` | 8 |
+| Max steps | `experiment.training.max_steps` | 1 000 000 |
+| Gradient clip norm | `experiment.training.gradient_clip_norm` | 0.1 |
+| Prediction target | `experiment.diffusion.pred_name` | `v` |
+| Noise schedule | `experiment.diffusion.noise_schedule` | `squaredcos_cap_v2` |
+| Zero terminal SNR | `experiment.diffusion.zero_terminal_snr` | `true` |
+| SNR gamma | `experiment.diffusion.snr_gamma` | 5.0 |
+| Timestep sampling | `experiment.diffusion.timestep_sampling` | `logit_normal` |
+| Mixed precision | `experiment.infra.mixed_precision` | `true` (bf16-mixed) |
+| Num workers | `experiment.infra.num_workers` | 8 |
+| torch.compile | `experiment.infra.compile` | `true` |
+
+<Note>
+  The default `max_steps` is 1M. Domain-specific experiment profiles override this: `csgo.yaml` caps at 50k steps, `ablation_rt1.yaml` at 50k, and DINO-WM environments use 15k–100k depending on the environment.
+</Note>
+
+## Output structure
+
+All outputs land under `${RESULTS_DIR}/<run_dir>/`:
+
+```
+<run_dir>/
+├── .hydra/                 # composed config snapshot
+├── checkpoints/
+│   ├── across_timesteps/   # periodic saves (every 10k steps)
+│   └── latest/             # latest checkpoint (overwritten every 1k steps)
+└── tb/                     # TensorBoard logs
+```
+
+## Monitoring
+
+<Tabs>
+  <Tab title="TensorBoard">
+    ```bash
+    tensorboard --logdir ${RESULTS_DIR}/<run_dir>/tb
+    ```
+  </Tab>
+  <Tab title="Weights & Biases">
+    Enable wandb logging by setting the flag and your credentials:
+
+    ```bash
+    export WANDB_ENTITY=your-entity
+    export WANDB_PROJECT=nanowm
+
+    python src/main.py experiment=rt1 dataset=rt1/rt1 model=nanowm_b2 \
+        wandb.enabled=true
+    ```
+  </Tab>
+</Tabs>
+
+## Resuming from checkpoint
+
+Pass `resume_from_checkpoint` as a CLI override. Training picks up from the saved optimizer state and step count:
+
+```bash
+python src/main.py experiment=csgo dataset=game/csgo model=nanowm_l2_csgo \
+    resume_from_checkpoint=/path/to/checkpoints/latest/checkpoint.ckpt
+```
+
+## Multi-GPU training
+
+PyTorch Lightning handles multi-GPU via DDP automatically. Set `CUDA_VISIBLE_DEVICES` to expose the desired GPUs and pass `experiment.infra.num_nodes` for multi-node runs. Example for a 4-GPU CSGO run:
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1,2,3 python src/main.py \
+    experiment=csgo dataset=game/csgo model=nanowm_l2_csgo
+```
+
+## See also
+
+<CardGroup cols={3}>
+  <Card title="Design choices" icon="flask" href="/training/design-choices">
+    Ablation results for prediction targets, action injection, and model scale.
+  </Card>
+  <Card title="Config system" icon="sliders" href="/reference/config-system">
+    Full Hydra config reference and override patterns.
+  </Card>
+  <Card title="Datasets" icon="database" href="/datasets/overview">
+    Dataset formats and where to put files.
+  </Card>
+</CardGroup>

@@ -1,0 +1,172 @@
+---
+title: "Video-to-3D point cloud reconstruction"
+description: "Convert rollout MP4 videos into colored 3D point clouds using Depth Anything 3 multi-view depth estimation. Visualize interactively with the viser browser viewer."
+---
+
+The video-to-3D pipeline takes an MP4 video, extracts frames, runs [Depth Anything 3](https://github.com/ByteDance-Seed/Depth-Anything-3) (DA3) multi-view joint depth estimation, and unprojects the resulting depth maps to a colored world-space point cloud saved as a PLY file. Unlike single-image depth estimators, DA3 estimates per-frame depth maps and camera parameters jointly across all frames, producing geometrically consistent 3D reconstructions. Low-confidence points are filtered out before the final export.
+
+```
+MP4 video
+  → extract frames
+  → restore aspect ratio (if rollout)
+  → DA3 multi-view inference
+      → PLY point cloud
+      → viser 3D viewer (optional)
+      → depth visualizations (optional)
+```
+
+## Setup
+
+Install the base training stack, then add the video-to-3D extras:
+
+```bash
+conda env create -f environment.yml && conda activate nanowm   # base stack
+
+# Video-to-3D extras
+pip install viser xformers
+git clone https://github.com/ByteDance-Seed/Depth-Anything-3.git
+cd Depth-Anything-3 && pip install -e . && cd ..
+```
+
+Verify the installation:
+
+```bash
+python -c "from depth_anything_3.api import DepthAnything3; import viser; print('OK')"
+```
+
+## Usage
+
+<Tabs>
+  <Tab title="Basic">
+    Convert any MP4 to a PLY point cloud:
+
+    ```bash
+    python src/scripts/video_to_pointcloud.py \
+        --video sample_videos/train_sample_0.mp4 \
+        --output output/scene.ply
+    ```
+  </Tab>
+  <Tab title="From rollout">
+    Long-rollout videos are stretched to the model's training resolution. Pass `--native_res H W` to restore the correct aspect ratio before running DA3 — aspect-ratio mismatch will degrade depth quality.
+
+    ```bash
+    # CSGO rollout: native 150×280
+    python src/scripts/video_to_pointcloud.py \
+        --video results/long_rollout/csgo_100k/sample_0000_gen.mp4 \
+        --output output/csgo_scene.ply \
+        --native_res 150 280 \
+        --visualize
+    ```
+
+    If the video is already at the correct aspect ratio, omit `--native_res`.
+  </Tab>
+  <Tab title="Interactive viewer">
+    Add `--visualize` to launch the viser browser-based 3D viewer after inference:
+
+    ```bash
+    python src/scripts/video_to_pointcloud.py \
+        --video sample_videos/train_sample_0.mp4 \
+        --output output/scene.ply \
+        --visualize
+    ```
+
+    The viewer provides:
+    - Per-frame colored point clouds with timeline playback and accumulation
+    - Camera frustums with RGB thumbnails (current frame highlighted)
+    - GUI sidebar with RGB and depth map panels
+    - Controls for point size, camera scale, and playback FPS
+
+    To revisit results without re-running DA3:
+
+    ```bash
+    # Rich viewer (timeline + depth + frustums)
+    python src/scripts/video_to_pointcloud.py --view output/scene_viewer.npz
+
+    # Simple viewer (point cloud only, no GPU required)
+    python src/scripts/video_to_pointcloud.py --view output/scene.ply
+    ```
+  </Tab>
+  <Tab title="Depth visualizations">
+    Add `--save_depth_vis` to save per-frame PNGs showing the original frame, estimated depth, and confidence map side by side:
+
+    ```bash
+    python src/scripts/video_to_pointcloud.py \
+        --video sample_videos/train_sample_0.mp4 \
+        --output output/scene.ply \
+        --save_depth_vis
+    ```
+
+    PNGs are written to `output/scene_depth_vis/`.
+  </Tab>
+</Tabs>
+
+## CLI reference
+
+| Argument | Default | Description |
+|:---------|:--------|:------------|
+| `--video` | required | Input MP4 path |
+| `--output` | required | Output PLY path |
+| `--model` | `depth-anything/DA3-LARGE-1.1` | DA3 Hugging Face model ID |
+| `--max_frames` | `30` | Cap on frames extracted from the video |
+| `--frame_step` | `1` | Extract every Nth frame |
+| `--native_res H W` | `None` | Restore aspect ratio before inference (e.g. `150 280` for CSGO) |
+| `--device` | `cuda` | `cuda` or `cpu` |
+| `--conf_threshold` | `40.0` | Confidence percentile for point filtering (0–100) |
+| `--max_points` | `1000000` | Cap on output points |
+| `--process_res` | `504` | DA3 internal processing resolution |
+| `--save_depth_vis` | flag | Save per-frame depth PNGs to `<output>_depth_vis/` |
+| `--visualize` | flag | Launch viser viewer after inference |
+| `--view <path>` | `None` | View an existing `.npz` (rich) or `.ply` (simple) without re-running DA3 |
+
+## DA3 model variants
+
+| Model ID | Notes |
+|:---------|:------|
+| `depth-anything/DA3-SMALL` | Smallest and fastest |
+| `depth-anything/DA3-BASE` | Balanced quality and speed |
+| `depth-anything/DA3-LARGE-1.1` | **Default** — recommended for most use cases |
+| `depth-anything/DA3-GIANT-1.1` | Most accurate single-pass model |
+| `depth-anything/DA3NESTED-GIANT-LARGE-1.1` | 1.40 B parameters, best overall quality |
+
+## Output structure
+
+```
+output/
+├── scene.ply                # colored point cloud
+├── scene_viewer.npz         # state for offline rich viewer (--view)
+├── scene_da3_export/        # DA3 native export (depth, confidence, cameras)
+│   └── *.npz
+└── scene_depth_vis/         # depth PNGs (with --save_depth_vis)
+    ├── frame_0000.png
+    └── ...
+```
+
+## Tips
+
+<AccordionGroup>
+  <Accordion title="Rollout videos — always restore native resolution">
+    Always pass `--native_res H W` for videos generated from stretched training resolutions. For CSGO, the native resolution is `150 280`. Aspect-ratio mismatch breaks DA3's camera parameter estimation and degrades depth quality.
+  </Accordion>
+  <Accordion title="Frame selection for low-motion videos">
+    For videos with little camera motion, raise `--frame_step` (e.g. `3`) to sample more diverse viewpoints across the clip. DA3 benefits from varied perspectives for consistent 3D reconstruction.
+  </Accordion>
+  <Accordion title="Memory — reduce max_frames on small GPUs">
+    `--max_frames` is the dominant memory factor. Drop it (e.g. `15`) on smaller GPUs. Quality degrades gracefully with fewer frames.
+  </Accordion>
+  <Accordion title="Point cloud density and cleanliness">
+    Lower `--conf_threshold` (e.g. `20`) to keep more points for denser clouds. Raise it (e.g. `60`) to remove noisy low-confidence regions for a cleaner result.
+  </Accordion>
+  <Accordion title="Sharpness — raise process_res">
+    Raise `--process_res` (e.g. `756`) for sharper depth maps at the cost of higher GPU memory usage.
+  </Accordion>
+</AccordionGroup>
+
+<Warning>
+  Always pass `--native_res H W` for rollout videos generated from stretched training resolutions. For CSGO, use `--native_res 150 280`. Omitting this flag will cause aspect-ratio mismatch and degrade DA3 depth estimation.
+</Warning>
+
+## See also
+
+<Card title="Long-horizon rollout" icon="film" href="/applications/long-rollout">
+  Generate the MP4 videos that feed into this pipeline using autoregressive diffusion forcing.
+</Card>

@@ -1,0 +1,72 @@
+---
+title: "RT-1 fractal real-robot dataset"
+description: "Configure and download the RT-1 fractal dataset (87k real-robot episodes) via Hugging Face in LeRobot v2.0 format for 7-DOF end-effector world model training."
+---
+
+The RT-1 fractal dataset contains 87 000 real-robot manipulation episodes collected from a fleet of RT-1 robots. Nano World Model consumes it through the [IPEC-COMMUNITY/fractal20220817_data_lerobot](https://huggingface.co/datasets/IPEC-COMMUNITY/fractal20220817_data_lerobot) mirror on Hugging Face, which is formatted in LeRobot v2.0. Episodes vary from roughly 40 to 60 frames each, frames are 256×256, and the action space is 7-D end-effector control (x, y, z, roll, pitch, yaw, gripper).
+
+## Download
+
+```bash
+huggingface-cli login   # skip if already authenticated
+
+huggingface-cli download IPEC-COMMUNITY/fractal20220817_data_lerobot \
+    --repo-type dataset \
+    --local-dir $RT1_DATA_ROOT
+```
+
+If `RT1_DATA_ROOT` is not set, LeRobot will cache the dataset at `~/.cache/huggingface/lerobot` on first use.
+
+## Config
+
+Config file: `src/configs/dataset/rt1/rt1.yaml`
+
+```yaml
+defaults:
+  - rt1/base
+
+name: "rt1"
+loader:
+  data_path: "IPEC-COMMUNITY/fractal20220817_data_lerobot"
+  root: "${oc.env:RT1_DATA_ROOT,./data/rt1_fractal}"
+  image_key: "observation.images.image"
+  train_slice_mode: "random"
+  val_slice_mode: "exhaustive"
+  frame_interval: 1
+spec:
+  action_dim: 7
+```
+
+Key settings:
+
+| Field | Value | Reason |
+|---|---|---|
+| `image_key` | `observation.images.image` | RT-1's frame field name in LeRobot format |
+| `train_slice_mode` | `random` | 87 k episodes makes exhaustive enumeration impractical |
+| `frame_interval` | `1` | RT-1 episodes are already short (~40–60 frames); no skipping needed |
+| `action_dim` | `7` | x, y, z, roll, pitch, yaw, gripper |
+
+<Note>
+With 87 k episodes, pre-computing every possible training slice (exhaustive mode) would produce an enormous index that is slow to build and shuffle. Random mode samples a fresh `[start, start+T]` window per episode each iteration, which keeps memory usage flat and ensures good coverage over long training runs.
+</Note>
+
+## Train commands
+
+```bash
+# Main run: NanoWM-B/2, 300k steps
+python src/main.py experiment=rt1 dataset=rt1/rt1 model=nanowm_b2
+
+# Ablation arms (50k steps) — swap pred_name to compare noise targets
+python src/main.py experiment=ablation_rt1 dataset=rt1/rt1 model=nanowm_b2 \
+    experiment.diffusion.pred_name=v
+
+python src/main.py experiment=ablation_rt1 dataset=rt1/rt1 model=nanowm_b2 \
+    experiment.diffusion.pred_name=x
+
+python src/main.py experiment=ablation_rt1 dataset=rt1/rt1 model=nanowm_b2 \
+    experiment.diffusion.pred_name=epsilon
+```
+
+<Tip>
+See the [training design choices](/training/design-choices) page for the full ablation table comparing `pred_name` values (v, x, ε) on RT-1 with per-checkpoint metrics.
+</Tip>

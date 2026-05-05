@@ -1,0 +1,185 @@
+---
+title: "Adding a custom dataset"
+description: "Add your own data to Nano World Model in four steps: implement the DataSource interface, register in the factory, write a Hydra config, and run training."
+---
+
+Every dataset in Nano World Model is backed by a `DataSource` class that handles raw data access. A higher-level `WorldModelDataset` wraps any `DataSource` to provide slicing, action normalization, and consistent batch output. To train on your own data you only need to implement the `DataSource` interface — the rest of the pipeline is shared.
+
+## Architecture
+
+```
+Files / HuggingFace
+        ↓
+   DataSource          ← you implement this
+        ↓
+WorldModelDataset      ← handles slicing, normalization, batching
+        ↓
+  Training code        ← receives {"video": [B,T,C,H,W], "action": [B,T,action_dim]}
+```
+
+## Steps
+
+<Steps>
+  <Step title="Implement DataSource">
+    Create a new class in `src/wm_datasets/data_source/` that extends `DataSource`. The abstract base class (`src/wm_datasets/data_source/base.py`) requires four abstract members:
+
+    ```python
+    from wm_datasets.data_source.base import DataSource, TrajectoryData
+    import torch
+
+    class MyDataSource(DataSource):
+        def __init__(self, data_path: str, **kwargs):
+            # Load index files, metadata, etc.
+            # Keep actions/states in memory; do NOT cache frames here.
+            pass
+
+        def get_num_trajectories(self) -> int:
+            """Return the total number of trajectories in this data source."""
+            return len(self.trajectories)
+
+        def load_trajectory(self, index: int) -> TrajectoryData:
+            """
+            Return a TrajectoryData for trajectory `index`.
+            TrajectoryData fields:
+              states:     torch.Tensor  — [T, state_dim]; use zeros for vision-only
+              actions:    torch.Tensor  — [T, action_dim]
+              seq_length: int
+              meta:       dict          — arbitrary metadata
+            states and actions must have the same first dimension.
+            """
+            return TrajectoryData(
+                states=torch.zeros(len(self.actions[index]), 0),
+                actions=self.actions[index],
+                seq_length=self.seq_lengths[index],
+                meta={"name": self.names[index]},
+            )
+
+        def load_visual_frames(
+            self, index: int, start: int, end: int, step: int = 1
+        ) -> torch.Tensor:
+            """
+            Load frames [start, end) with stride `step` from trajectory `index`.
+            Return a tensor of shape [T, C, H, W].
+            """
+            frames = []
+            for t in range(start, end, step):
+                frame = self._load_frame(index, t)  # your I/O logic
+                frames.append(frame)
+            return torch.stack(frames)
+
+        @property
+        def action_dim(self) -> int:
+            """Raw action dimension."""
+            return self._action_dim
+
+        @property
+        def state_dim(self) -> int:
+            """State dimension, or 0 for vision-only datasets."""
+            return 0
+    ```
+
+    <Tip>
+    Load actions and metadata eagerly in `__init__` (they fit in RAM). Load frames lazily in `load_visual_frames` — never cache them — to keep memory bounded.
+    </Tip>
+  </Step>
+
+  <Step title="Register in the factory">
+    Open `src/wm_datasets/data_source/factory.py` and add a branch for your dataset name:
+
+    ```python
+    def create_data_source(dataset_name: str, **kwargs) -> DataSource:
+        if dataset_name == "point_maze":
+            return DinoWMDataSource(**kwargs)
+        elif dataset_name == "csgo":
+            return CSGODataSource(**kwargs)
+        # ... existing branches ...
+        elif dataset_name == "my_dataset":          # add this
+            from .my_module import MyDataSource
+            return MyDataSource(**kwargs)
+        else:
+            raise ValueError(f"Unknown dataset: {dataset_name}")
+    ```
+  </Step>
+
+  <Step title="Write a Hydra config">
+    Create a config file under `src/configs/dataset/<family>/<name>.yaml`. Inherit from an existing `base.yaml` or write the full schema:
+
+    ```yaml
+    defaults:
+      - <family>/base      # or omit and set all fields explicitly
+
+    name: "my_dataset"
+    loader:
+      data_path: "${dataset_dir}/my_dataset"
+      train_slice_mode: "exhaustive"   # or "random" for large datasets
+      val_slice_mode: "exhaustive"
+      validation_size: 32
+      normalize_action: true
+      frame_interval: 1
+    spec:
+      action_dim: 4          # set to your action dimensionality
+    ```
+
+    Run with:
+
+    ```bash
+    python src/main.py experiment=default dataset=<family>/<name> model=nanowm_b2
+    ```
+  </Step>
+
+  <Step title="Write an experiment config (optional)">
+    If your dataset needs non-default training knobs (learning rate, batch size, max steps), add an experiment profile at `src/configs/experiment/<name>.yaml`:
+
+    ```yaml
+    defaults:
+      - default              # inherits base training profile
+
+    training:
+      max_steps: 200000
+      batch_size: 16
+      learning_rate: 5e-5
+    ```
+
+    Then run:
+
+    ```bash
+    python src/main.py experiment=<name> dataset=<family>/<name> model=nanowm_b2
+    ```
+  </Step>
+</Steps>
+
+## Sampling modes
+
+`WorldModelDataset` supports two slice strategies, configured via `train_slice_mode` and `val_slice_mode`:
+
+| Mode | How it works | Best for |
+|---|---|---|
+| `exhaustive` | Pre-computes all valid `[start, start+T]` windows at dataset creation time | Small datasets where full coverage matters (DINO-WM) |
+| `random` | Samples a fresh random window per trajectory per iteration | Large datasets where exhaustive indexing is impractical (RT-1, CSGO) |
+
+For validation, `exhaustive` is almost always correct — fixed windows make metrics reproducible across checkpoints.
+
+## DataLoader output format
+
+Every batch returned by `WorldModelDataset` has the same structure regardless of the underlying `DataSource`:
+
+```python
+batch = {
+    "video":      torch.Tensor,  # shape [B, T, C, H, W], float32, range [-1, 1]
+    "action":     torch.Tensor,  # shape [B, T, action_dim], float32
+    "video_name": list[str],     # length B, one name per clip
+}
+```
+
+`T` is the number of frames per clip (`num_frames` in the dataset config). `C` is 3 (RGB). `H` and `W` are the target image size (default 256×256, or 320×512 for CSGO).
+
+## See also
+
+<CardGroup cols={2}>
+  <Card title="Dataset API reference" icon="code" href="/reference/dataset-api">
+    Full DataSource API reference with `TrajectoryData` type definition and factory registration.
+  </Card>
+  <Card title="Config system" icon="sliders" href="/reference/config-system">
+    Hydra config composition and CLI override patterns for dataset configs.
+  </Card>
+</CardGroup>
